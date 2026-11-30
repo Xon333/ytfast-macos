@@ -2,7 +2,9 @@
 
 **A small YouTube Music player in your menu bar.** Native AppKit + Rust, without a WebView, browser player or Dock window.
 
-[Verified state](docs/CURRENT.md) · [CI checks](https://github.com/Xon333/ytfast-macos/actions/workflows/ci.yml)
+[Build from source](#build-from-source) · [Connect YouTube Music](#connect-youtube-music) · [Verified state](docs/CURRENT.md) · [CI checks](https://github.com/Xon333/ytfast-macos/actions/workflows/ci.yml)
+
+![Compact YTfast menu-bar player with sample music](docs/screenshots/menu-bar-current.png)
 
 ## Use
 
