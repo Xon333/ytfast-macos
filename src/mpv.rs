@@ -229,6 +229,25 @@ impl Mpv {
     /// the playlist-clear command and actual transport against real mpv.
     #[cfg(test)]
     pub(crate) fn test_ipc(kept_entry: i64) -> (Arc<Self>, mpsc::UnboundedReceiver<Value>) {
+        Self::test_ipc_with(move |command| {
+            let data = match command[0].as_str() {
+                Some("loadfile") => json!({ "playlist_entry_id": kept_entry }),
+                Some("get_property") => match command[1].as_str() {
+                    Some("playlist/0/id") => json!(kept_entry),
+                    Some("seekable" | "playlist/0/playing") => json!(true),
+                    Some("partially-seekable") => json!(false),
+                    _ => Value::Null,
+                },
+                _ => Value::Null,
+            };
+            json!({ "error": "success", "data": data })
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_ipc_with(
+        respond: impl Fn(&Value) -> Value + Send + 'static,
+    ) -> (Arc<Self>, mpsc::UnboundedReceiver<Value>) {
         let (socket, peer) = UnixStream::pair().expect("local IPC pair");
         let (_reader, writer) = socket.into_split();
         let pending: Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<Value>>>> = Arc::default();
@@ -239,18 +258,14 @@ impl Mpv {
             while let Ok(Some(line)) = lines.next_line().await {
                 let request: Value = serde_json::from_str(&line).expect("IPC request");
                 let command = request["command"].clone();
-                let data = if command == json!(["get_property", "playlist/0/id"]) {
-                    json!(kept_entry)
-                } else {
-                    Value::Null
-                };
+                let response = respond(&command);
                 let _ = sent.send(command);
                 if let Some(reply) = replies
                     .lock()
                     .expect("pending lock")
                     .remove(&request["request_id"].as_u64().expect("request id"))
                 {
-                    let _ = reply.send(json!({ "error": "success", "data": data }));
+                    let _ = reply.send(response);
                 }
             }
         });
@@ -259,7 +274,7 @@ impl Mpv {
             .expect("fixture child");
         (
             Arc::new(Self {
-                serial: 0,
+                serial: SERIAL.fetch_add(1, Ordering::Relaxed),
                 writer: Mutex::new(writer),
                 next_id: AtomicU64::new(1),
                 pending,
@@ -335,6 +350,21 @@ impl Mpv {
         self.command(json!(["get_property", property])).await
     }
 
+    /// Cache-only seeks cannot be repeated after the old stream is gone.
+    pub(crate) async fn fully_seekable(&self, entry: i64) -> bool {
+        // The worker keeps the current file at index zero. A gapless handoff
+        // can already be in progress when its predecessor's event is handled.
+        let properties = [
+            json!(["get_property", "playlist/0/id"]),
+            json!(["get_property", "playlist/0/playing"]),
+            json!(["get_property", "seekable"]),
+            json!(["get_property", "partially-seekable"]),
+        ];
+        self.commands(&properties)
+            .await
+            .is_ok_and(|values| values == [json!(entry), json!(true), json!(true), json!(false)])
+    }
+
     /// Loads `url` (`replace` or `append`) with per-file options: the
     /// request headers the stream needs, its loudness gain, a start time.
     /// mpv applies them when the file starts and restores them when it ends,
@@ -372,4 +402,4 @@ async fn connect(socket: &Path, child: &mut tokio::process::Child) -> Result<Uni
 
 #[cfg(all(test, feature = "menubar"))]
 #[path = "mpv_tests.rs"]
-mod tests;
+pub(crate) mod tests;

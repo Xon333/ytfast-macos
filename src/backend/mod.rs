@@ -31,7 +31,9 @@ use tokio::sync::mpsc;
 
 use crate::equalizer::Equalizer;
 use crate::innertube::{ApiError, Client, Stream};
-use crate::model::{Account, Lyrics, Page, Playback, Repeat, Sleep, Target, Track, WatchNext};
+use crate::model::{
+    Account, Lyrics, Page, Playback, PlaybackPhase, Repeat, Sleep, Target, Track, WatchNext,
+};
 use crate::mpv::{Mpv, MpvEvent};
 use crate::parse::{self, More};
 use crate::paths::Paths;
@@ -149,6 +151,21 @@ pub enum Command {
     QuickSearch(String),
 }
 
+/// Playback feedback expires when the user retries or plays another selection.
+pub enum PlaybackFailure {
+    Setup(crate::platform::SetupError),
+    Message(String),
+}
+
+impl PlaybackFailure {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Setup(error) => &error.message,
+            Self::Message(message) => message,
+        }
+    }
+}
+
 pub enum Event {
     Account(Account),
     Page {
@@ -178,6 +195,7 @@ pub enum Event {
     /// The queue in play order.
     Queue(Vec<Track>),
     Playback(Playback),
+    PlaybackFailed(PlaybackFailure),
     /// A readable error for the error strip.
     Error(String),
     /// The browser profiles signed in to YouTube, and the one in use.
@@ -332,7 +350,6 @@ enum Internal {
     Extended {
         epoch: u64,
         tracks: Vec<Track>,
-        then_play: bool,
         autoplay: bool,
     },
     /// A track failed twice; `online` says whether YouTube is reachable.
@@ -370,6 +387,7 @@ struct Appended {
     /// Its queue entry.
     id: u64,
     format: String,
+    fixed_timeline: Option<bool>,
     /// mpv's playlist entry id.
     entry: i64,
     /// The loudness gain it was queued with.
@@ -407,6 +425,7 @@ struct Worker {
     /// Bumped whenever a play request replaces the queue.
     epoch: u64,
     retried: bool,
+    recovering_generation: Option<u64>,
     reported: bool,
     /// An autoplay radio fetch for the current epoch is in flight.
     extending: bool,
@@ -421,8 +440,11 @@ struct Worker {
     /// mpv's `pause` and `idle-active`: playing means neither.
     paused: bool,
     idle: bool,
-    /// Where the current song starts when it next loads: a restored
-    /// session's position, or a seek made before Play.
+    /// Transport intent survives transient mpv properties and delayed acknowledgments.
+    play_requested: bool,
+    /// A fixed timeline, qualified for full seeking when the entry starts playback.
+    can_resume: bool,
+    /// Start offset for a restored selection, pending seek, or interrupted file.
     resume_at: Option<f64>,
     /// The current song's resolve and the next song's prefetch, stopped
     /// when they no longer apply.
@@ -487,6 +509,7 @@ impl Worker {
             generation: 0,
             epoch: 0,
             retried: false,
+            recovering_generation: None,
             reported: false,
             extending: false,
             advance_pending: false,
@@ -503,6 +526,8 @@ impl Worker {
             last_emit: Instant::now(),
             paused: false,
             idle: true,
+            play_requested: false,
+            can_resume: false,
             resume_at: None,
             resolving: None,
             prefetching: None,
@@ -817,6 +842,21 @@ impl Worker {
             return;
         }
         self.last_emit = Instant::now();
+        self.state.phase = self.state.loading.then(|| {
+            if self.waiting_for_network {
+                PlaybackPhase::Offline
+            } else if self.recovering_generation == Some(self.generation) {
+                PlaybackPhase::Recovering
+            } else if self.starting {
+                PlaybackPhase::Starting
+            } else if self.seeking {
+                PlaybackPhase::Seeking
+            } else if self.buffering {
+                PlaybackPhase::Buffering
+            } else {
+                PlaybackPhase::Starting
+            }
+        });
         self.state.next_ready = self.appended.is_some() || self.decks.cued.is_some();
         self.sink.send(Event::Playback(self.state.clone()));
     }

@@ -569,6 +569,7 @@ impl App {
                 }
                 self.recent_searches.truncate(crate::searches::KEEP);
             }
+            Event::PlaybackFailed(failure) => self.push_error(failure.message().to_owned()),
             Event::Error(error) => self.push_error(error),
             Event::Profiles { list, current } => {
                 self.profiles = list;
