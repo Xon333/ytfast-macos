@@ -1,5 +1,23 @@
 import AppKit
 
+private enum PanelMessage: Equatable {
+    case setup(SetupError), playback(String), error(String), notice(String), library(String, key: String)
+
+    var title: String {
+        switch self {
+        case .setup(let issue): return "Playback needs \(issue.tool)."
+        case .playback(let message), .error(let message), .notice(let message), .library(let message, _): return message
+        }
+    }
+
+    var details: String {
+        if case .setup(let issue) = self {
+            return "Run this command in Terminal, then press Play.\n\(issue.command)\n\n\(issue.message)"
+        }
+        return title
+    }
+}
+
 final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     static let width: CGFloat = 360
     static let searchDelay: TimeInterval = 0.18
@@ -32,6 +50,8 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
     private var keyboardMonitor: Any?
     private var accountGeneration = 0
     private var browserError: String?
+    private var messageDetailsVisible = false
+    private var displayedMessage: PanelMessage?
 
     let titleLabel = NSTextField(labelWithString: "YTfast")
     let artistLabel = NSTextField(labelWithString: "Choose a song")
@@ -44,9 +64,10 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
     let muteButton = SymbolButton("speaker.wave.2", "Mute", size: 24, pointSize: 12)
     let seek = ValueSlider(value: 0, maximum: 1)
     let volume = ValueSlider(value: 70, maximum: 100)
-    private let elapsed = NSTextField(labelWithString: "0:00")
-    private let remaining = NSTextField(labelWithString: "−0:00")
-    private let playbackStatus = NSTextField(labelWithString: "")
+    let elapsed = NSTextField(labelWithString: "0:00")
+    let remaining = NSTextField(labelWithString: "−0:00")
+    let playbackStatus = NSTextField(labelWithString: "")
+    private let sourceSeparator = NSTextField(labelWithString: "·")
     private let playbackSpinner = NSProgressIndicator()
     let search = NSSearchField()
     let searchButton = SymbolButton("magnifyingglass", "Search", size: 30)
@@ -61,11 +82,14 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
     private let emptyLabel = NSTextField(wrappingLabelWithString: "")
     private let emptyIcon = NSImageView()
     let moreButton = NSButton(title: "Load more", target: nil, action: nil)
-    private let messageLabel = NSTextField(wrappingLabelWithString: "")
+    let messageLabel = NSTextField(wrappingLabelWithString: "")
     private let dismissButton = SymbolButton("xmark", "Dismiss", size: 22, pointSize: 10)
-    private let retryButton = NSButton(title: "Retry", target: nil, action: nil)
+    let retryButton = NSButton(title: "Retry library", target: nil, action: nil)
+    let messageDetailsButton = NSButton(title: "Details", target: nil, action: nil)
+    let messageDetails = NSTextView()
+    private let messageScroll = NSScrollView()
     let accountButton = SymbolButton("person.crop.circle", "Account", size: 26)
-    private let overflowButton = SymbolButton("ellipsis", "More", size: 26)
+    let overflowButton = SymbolButton("ellipsis", "More", size: 26)
 
 
     let profilePicker = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -163,11 +187,25 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         artistLabel.font = .systemFont(ofSize: 12); artistLabel.textColor = .secondaryLabelColor
         sourceLabel.font = .systemFont(ofSize: 10, weight: .medium)
         sourceLabel.textColor = NativeTheme.secondary
-        let metadata = NSStackView(views: [titleLabel, artistLabel, sourceLabel])
+        spinner(playbackSpinner)
+        sourceSeparator.textColor = NativeTheme.secondary
+        sourceSeparator.font = sourceLabel.font
+        let statusRow = NSStackView()
+        horizontal(statusRow, [playbackSpinner, playbackStatus, sourceSeparator, sourceLabel], spacing: 4)
+        statusRow.detachesHiddenViews = true
+        playbackStatus.font = .systemFont(ofSize: 10, weight: .medium)
+        playbackStatus.setContentCompressionResistancePriority(.required, for: .horizontal)
+        playbackStatus.setContentHuggingPriority(.required, for: .horizontal)
+        sourceSeparator.setContentHuggingPriority(.required, for: .horizontal)
+        sourceSeparator.setAccessibilityElement(false)
+        sourceLabel.lineBreakMode = .byTruncatingTail
+        sourceLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let metadata = NSStackView(views: [titleLabel, artistLabel, statusRow])
         metadata.orientation = .vertical; metadata.alignment = .leading; metadata.spacing = 3
         metadata.setContentHuggingPriority(.defaultLow, for: .horizontal)
         metadata.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        for label in [titleLabel, artistLabel, sourceLabel] {
+        statusRow.widthAnchor.constraint(lessThanOrEqualTo: metadata.widthAnchor).isActive = true
+        for label in [titleLabel, artistLabel] {
             label.lineBreakMode = .byTruncatingTail
             label.widthAnchor.constraint(equalTo: metadata.widthAnchor).isActive = true
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -188,25 +226,18 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         volume.beganEditing = { [weak self] in self?.lastSentVolume = nil }
         volume.endedEditing = { [weak self] in guard let self else { return }; self.volumeChanged(self.volume) }
         volume.widthAnchor.constraint(equalToConstant: 72).isActive = true
-        for label in [elapsed, remaining, playbackStatus] {
+        for label in [elapsed, remaining] {
             label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
             label.textColor = .secondaryLabelColor
+            label.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
-        playbackStatus.font = .systemFont(ofSize: 10, weight: .medium)
-        playbackStatus.lineBreakMode = .byTruncatingTail
-        playbackStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         elapsed.alignment = .left; remaining.alignment = .right
-        elapsed.widthAnchor.constraint(equalToConstant: 31).isActive = true
-        remaining.widthAnchor.constraint(equalToConstant: 35).isActive = true
-        spinner(playbackSpinner)
+        elapsed.widthAnchor.constraint(greaterThanOrEqualToConstant: 31).isActive = true
+        remaining.widthAnchor.constraint(greaterThanOrEqualToConstant: 35).isActive = true
         horizontal(timeRow, [elapsed, seek, remaining], spacing: 4)
         seek.setContentHuggingPriority(.defaultLow, for: .horizontal)
         fixed(timeRow, 20)
-        let quality = NSStackView()
-        horizontal(quality, [playbackSpinner, playbackStatus], spacing: 4)
-        quality.detachesHiddenViews = true
-        quality.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        horizontal(utilityRow, [shuffleButton, addButton, quality, gap(), muteButton, volume], spacing: 4)
+        horizontal(utilityRow, [shuffleButton, addButton, gap(), muteButton, volume], spacing: 4)
         fixed(utilityRow, 28)
         for child in [heading, timeRow, utilityRow] {
             player.addArrangedSubview(child)
@@ -296,8 +327,23 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         messageLabel.font = .systemFont(ofSize: 11); messageLabel.maximumNumberOfLines = 2
         messageLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         button(dismissButton, #selector(dismissMessage(_:))); button(retryButton, #selector(refreshPage(_:)))
-        horizontal(messageRow, [messageLabel, retryButton, dismissButton], spacing: 5)
+        button(messageDetailsButton, #selector(toggleMessageDetails(_:)))
+        horizontal(messageRow, [messageLabel, messageDetailsButton, retryButton, dismissButton], spacing: 5)
+        messageRow.detachesHiddenViews = true
         fixed(messageRow, 34); add(messageRow)
+        messageDetails.isEditable = false; messageDetails.isSelectable = true
+        messageDetails.isRichText = false
+        messageDetails.font = .systemFont(ofSize: 12)
+        messageDetails.textColor = NativeTheme.text
+        messageDetails.backgroundColor = NativeTheme.surface
+        messageDetails.textContainerInset = NSSize(width: 6, height: 6)
+        messageDetails.autoresizingMask = [.width]
+        messageDetails.isVerticallyResizable = true
+        messageDetails.textContainer?.widthTracksTextView = true
+        messageDetails.setAccessibilityLabel("Message details")
+        messageScroll.documentView = messageDetails
+        messageScroll.hasVerticalScroller = true; messageScroll.autohidesScrollers = true
+        fixed(messageScroll, 86); add(messageScroll)
         browserDirty = true
         render()
     }
@@ -359,27 +405,33 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         fixed(accountDetails, 54)
     }
 
+    func routeKeyDown(_ event: NSEvent) -> NSEvent? {
+        guard visible, let window = view.window, event.window === window,
+              event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return event }
+        if event.keyCode == 49, state.signed_in, playButton.isEnabled, !browserExpanded, !showingAccount,
+           window.firstResponder === window || window.firstResponder === view {
+            toggle(nil); return nil
+        }
+        guard event.keyCode == 53 else { return event }
+        // Escape cancels text composition before navigating away.
+        if let editor = window.firstResponder as? NSTextView, editor.hasMarkedText() { return event }
+        escape(); return nil
+    }
     func opened() {
         _ = view; visible = true
         if keyboardMonitor == nil {
             keyboardMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, self.visible, event.window === self.view.window,
-                      event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return event }
-                if event.keyCode == 49, !self.browserExpanded, !self.showingAccount,
-                   !(self.view.window?.firstResponder is NSTextView) {
-                    self.toggle(nil); return nil
-                }
-                guard event.keyCode == 53 else { return event }
-                // Escape cancels text composition before navigating away.
-                if let editor = self.view.window?.firstResponder as? NSTextView, editor.hasMarkedText() { return event }
-                self.escape(); return nil
+                guard let self else { return event }
+                return self.routeKeyDown(event)
             }
         }
         browserDirty = true
         render()
         resumeBrowsing()
+        let initialResponder = view.window?.firstResponder
         onMainRunLoop { [weak self] in
             guard let self, self.visible, let window = self.view.window,
+                  window.firstResponder === initialResponder || window.firstResponder === window,
                   !(window.firstResponder is NSTextView) else { return }
             let destination: NSResponder = !self.state.signed_in || self.showingAccount ? self.reconnectButton
                 : (self.browserExpanded ? self.table : (self.playButton.isEnabled ? self.playButton : self.searchButton))
@@ -390,6 +442,7 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         visible = false
         if browserExpanded { location.scroll = scroll.contentView.bounds.origin; restoreScroll = true }
         browserExpanded = false; showingAccount = false; browserDirty = true
+        messageDetailsVisible = false
         searchWork?.cancel(); searchWork = nil
         pages.removeAll()
         if !rows.isEmpty { rows.removeAll(); table.reloadData(); reloadCount += 1 }
@@ -403,18 +456,19 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         let boundary = state.profile != next.profile || (state.signed_in && !next.signed_in)
         let chromeChanged = state.shuffle != next.shuffle || state.account != next.account || state.account_checking != next.account_checking || state.account_unverified != next.account_unverified ||
             state.signed_in != next.signed_in || state.profiles != next.profiles ||
-            state.error != next.error || state.notice != next.notice || state.adding != next.adding
+            state.error != next.error || state.setup_error != next.setup_error || state.playback_error != next.playback_error ||
+            state.notice != next.notice || state.adding != next.adding
         let trackChanged = state.track?.id != next.track?.id
-        let transportChanged = trackChanged || state.playing != next.playing || state.loading != next.loading || state.shuffle != next.shuffle
+        let transportChanged = trackChanged || state.playbackDisplay.action != next.playbackDisplay.action || state.loading != next.loading || state.shuffle != next.shuffle
         let rowAvailabilityChanged = state.adding != next.adding || state.account_checking != next.account_checking || state.signed_in != next.signed_in
         let hasAudioChanged = (state.track != nil || state.loading) != (next.track != nil || next.loading)
-        if trackChanged || (state.loading && !next.loading) || next.error != nil { pendingSong = nil }
+        if trackChanged || (state.loading && !next.loading) || next.error != nil || next.setup_error != nil { pendingSong = nil }
         if boundary {
             accountGeneration += 1; browserError = nil
             searchWork?.cancel(); searchWork = nil; searchPending = false
             pages.removeAll(); history.removeAll(); location = .library(libraryIndex)
             if isViewLoaded { search.stringValue = "" }
-            renderedLocation = ""; pendingSong = nil; detailsVisible = false
+            renderedLocation = ""; pendingSong = nil; detailsVisible = false; messageDetailsVisible = false
             browserExpanded = false
         }
         if !next.signed_in { pages.removeAll() }
@@ -422,9 +476,10 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         if next.volume > 0 { lastAudibleVolume = next.volume }
         if next.notice != state.notice {
             noticeWork?.cancel()
-            if let notice = next.notice, !next.adding, next.error == nil {
+            if let notice = next.notice, !next.adding, next.error == nil, next.setup_error == nil, next.playback_error == nil {
                 let work = DispatchWorkItem { [weak self] in
-                    guard let self, self.state.notice == notice, self.state.error == nil else { return }
+                    guard let self, self.state.notice == notice, self.state.error == nil,
+                          self.state.setup_error == nil, self.state.playback_error == nil else { return }
                     self.send(["op": "dismiss"])
                 }
                 noticeWork = work; DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
@@ -454,9 +509,15 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         setText(titleLabel, song?.title ?? (state.loading ? "Starting playback…" : "YTfast"))
         setText(artistLabel, song?.artist ?? "Choose a song")
         titleLabel.toolTip = song?.title; artistLabel.toolTip = song?.artist
-        setText(sourceLabel, state.source ?? (song == nil ? "" : "Now playing"))
+        setText(sourceLabel, state.source ?? "")
         sourceLabel.toolTip = state.source
-        playButton.setSymbol(state.loading ? "stop.fill" : (state.playing ? "pause.fill" : "play.fill"), state.loading ? "Cancel loading" : (state.playing ? "Pause" : "Play"))
+        let display = state.playbackDisplay
+        setText(playbackStatus, display.status)
+        playbackStatus.textColor = state.loading || state.setup_error != nil || state.playback_error != nil ? NativeTheme.accent : NativeTheme.secondary
+        playbackStatus.isHidden = display.status.isEmpty
+        sourceLabel.isHidden = sourceLabel.stringValue.isEmpty
+        sourceSeparator.isHidden = playbackStatus.isHidden || sourceLabel.isHidden
+        playButton.setSymbol(display.action.symbol, display.action.title)
         playButton.isEnabled = state.track != nil || state.loading
         previousButton.isEnabled = state.track != nil && !state.account_checking
         nextButton.isEnabled = state.track != nil && !state.account_checking
@@ -469,8 +530,6 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         if !seek.editing { seek.maxValue = max(1, state.duration); seek.doubleValue = state.position }
         if !volume.editing { volume.doubleValue = state.volume }
         if !seek.editing { renderTimes(state.position) }
-        setText(playbackStatus, state.loading ? "Loading…" : "")
-        playbackStatus.toolTip = nil
         busy(playbackSpinner, state.loading)
         renderVolume(volume.doubleValue)
         if browserDirty || renderedLocation != location.identity { renderBrowser() }
@@ -481,6 +540,8 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
     }
     private func renderTimes(_ position: Double) {
         setText(elapsed, timeLabel(position)); setText(remaining, "−" + timeLabel(max(0, state.duration - position)))
+        let value = state.duration > 0 ? "\(elapsed.stringValue) of \(timeLabel(state.duration))" : elapsed.stringValue
+        if seek.accessibilityValueDescription() != value { seek.setAccessibilityValueDescription(value) }
     }
     private func renderBrowser() {
         browserDirty = false
@@ -532,21 +593,47 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         emptyIcon.isHidden = emptyLabel.isHidden
         emptyIcon.image = NSImage(systemSymbolName: loading ? "ellipsis" : (page?.message != nil ? "wifi.exclamationmark" : (location.query.isEmpty ? "music.note.list" : "magnifyingglass")), accessibilityDescription: nil)
         setText(emptyLabel, emptySearch ? "Search music" : loading ? (location.query.isEmpty ? "Loading…" : "Searching…") : (page?.message != nil ? "Couldn't load music" : (location.song != nil ? "No editable playlists" : (location.query.isEmpty ? "No music here yet" : "No results"))))
-        let message = state.error ?? state.notice ?? (account || !browserExpanded ? nil : page?.message)
-        messageRow.isHidden = message == nil
-        setText(messageLabel, message ?? ""); messageLabel.toolTip = message
-        retryButton.isHidden = account || page?.message == nil
-        dismissButton.isHidden = state.error == nil && state.notice == nil
+        renderMessage(page: account || !browserExpanded ? nil : page)
         if account { renderAccount() } else { busy(accountSpinner, false) }
         // A search keeps its viewport through debounce, loading and empty
         // results. Stale rows are still removed; typing never moves the footer
         // or the result targets up and down with each network response.
         let rowHeight = rows.isEmpty ? 104 : CGFloat(min(5, rows.count)) * 44
         browserHeight.constant = account ? (detailsVisible ? 258 : 196) : (location.isSearch ? searchViewportHeight : rowHeight)
-        let heights: [(NSView, CGFloat)] = [(player, playerHeight.constant), (footer, 30), (search, 28), (tabs, 30), (browser, browserHeight.constant), (moreButton, 26), (messageRow, 34)]
+        let heights: [(NSView, CGFloat)] = [(player, playerHeight.constant), (footer, 30), (search, 28), (tabs, 30), (browser, browserHeight.constant), (moreButton, 26), (messageRow, 34), (messageScroll, 86)]
         let shown = heights.filter { !$0.0.isHidden }
         let size = NSSize(width: Self.width, height: shown.reduce(24) { $0 + $1.1 } + CGFloat(max(0, shown.count - 1)) * 8)
         if preferredContentSize != size { preferredContentSize = size; sizeChanged?(size) }
+    }
+    private func renderMessage(page: Page?) {
+        let message: PanelMessage?
+        if let setup = state.setup_error { message = .setup(setup) }
+        else if let failure = state.playback_error { message = .playback(failure) }
+        else if let error = state.error { message = .error(error) }
+        else if let notice = state.notice { message = .notice(notice) }
+        else if let page, let error = page.message { message = .library(error, key: page.key) }
+        else { message = nil }
+        if displayedMessage != message { messageDetailsVisible = false; displayedMessage = message }
+        messageRow.isHidden = message == nil
+        setText(messageLabel, message?.title ?? ""); messageLabel.toolTip = message?.title
+        let libraryFailure: Bool
+        if case .library = message { libraryFailure = true } else { libraryFailure = false }
+        retryButton.isHidden = !libraryFailure; retryButton.isEnabled = libraryFailure && page?.loading == false
+        dismissButton.isHidden = libraryFailure
+        if case .notice = message { messageDetailsButton.isHidden = true } else { messageDetailsButton.isHidden = false }
+        let setup = state.setup_error != nil
+        messageDetailsButton.title = messageDetailsVisible ? (setup ? "Hide fix" : "Hide details") : (setup ? "Show fix" : "Details")
+        messageScroll.isHidden = !messageDetailsVisible
+        let details = messageDetailsVisible ? message?.details ?? "" : ""
+        if messageDetails.string != details { messageDetails.string = details; messageDetails.scrollToBeginningOfDocument(nil) }
+    }
+    @objc private func toggleMessageDetails(_ sender: Any?) {
+        messageDetailsVisible.toggle(); browserDirty = true; render()
+        view.window?.makeFirstResponder(messageDetailsVisible ? messageDetails as NSView : messageDetailsButton)
+        if messageDetailsVisible, let issue = state.setup_error {
+            let range = (messageDetails.string as NSString).range(of: issue.command)
+            if range.location != NSNotFound { messageDetails.setSelectedRange(range) }
+        }
     }
     private func renderAccount() {
         let selected = state.profiles.first { $0.id == state.profile }
@@ -614,7 +701,7 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
     private func configure(_ cell: MusicCell, _ index: Int) {
         let row = rows[index]
         cell.configure(row, adding: location.song != nil, current: row.video != nil && row.video == state.track?.id,
-            playing: state.playing, loading: state.loading, enabled: state.signed_in && !state.account_checking && !state.adding, shuffled: state.shuffle)
+            action: state.playbackDisplay.action, loading: state.loading, enabled: state.signed_in && !state.account_checking && !state.adding, shuffled: state.shuffle)
         let generation = accountGeneration
         cell.playAction = { [weak self] in self?.performRowAction(row, operation: "play", generation: generation) }
         cell.addAction = { [weak self] in self?.performRowAction(row, operation: "add", generation: generation) }
@@ -669,6 +756,7 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         navigate(previous, remember: false)
     }
     func escape() {
+        if messageDetailsVisible { toggleMessageDetails(nil); return }
         if showingAccount || browserExpanded { back(nil) } else { closeRequested?() }
     }
     func collapseBrowser() {
@@ -763,7 +851,7 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         let row = rows[index], menu = NSMenu()
         menu.autoenablesItems = false
         var choices: [(String, String)] = []
-        if row.play != nil { choices.append((row.video != nil && row.video == state.track?.id ? (state.loading ? "Cancel loading" : (state.playing ? "Pause" : "Play")) : (state.shuffle && row.browse != nil ? "Shuffle" : "Play"), "play")) }
+        if row.play != nil { choices.append((row.video != nil && row.video == state.track?.id ? state.playbackDisplay.action.title : (state.shuffle && row.browse != nil ? "Shuffle" : "Play"), "play")) }
         if row.browse != nil { choices.append(("Open", "open")) }
         if row.video != nil { choices.append(("Add to playlist…", "add")) }
         for (title, operation) in choices {

@@ -139,7 +139,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         updateNowPlaying()
     }
-    private func updateNowPlaying() {
+    func updateNowPlaying() {
         let center = MPRemoteCommandCenter.shared()
         let enabled = state.track != nil || state.loading
         for command in [center.playCommand, center.pauseCommand, center.togglePlayPauseCommand, center.nextTrackCommand, center.previousTrackCommand, center.changeShuffleModeCommand] { command.isEnabled = enabled }
