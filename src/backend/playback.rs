@@ -9,6 +9,7 @@ pub(super) struct Selection {
 }
 
 pub(super) enum StartError {
+    Setup(crate::platform::SetupError),
     Player(anyhow::Error),
     Stream(anyhow::Error),
 }
@@ -579,6 +580,7 @@ impl super::Worker {
         };
         self.starting = true;
         self.state.loading = true;
+        let diagnose_extractor = resolver::valid_song_id(video_id);
         let tx = self.internal_tx.clone();
         let task = tokio::spawn(async move {
             // Process startup and network resolution are independent. Neither
@@ -587,6 +589,23 @@ impl super::Worker {
                 async { request.wait().await.map_err(StartError::Stream) },
                 async { player.wait().await.map_err(StartError::Player) }
             );
+            drop(player);
+            let result = match result {
+                Err(error) if cfg!(feature = "menubar") => {
+                    use crate::platform::Tool;
+                    let problem = match &error {
+                        StartError::Player(_) => Tool::Mpv.problem().await,
+                        StartError::Stream(_) if diagnose_extractor => {
+                            let (extractor, runtime) =
+                                tokio::join!(Tool::YtDlp.problem(), Tool::Deno.problem());
+                            extractor.or(runtime)
+                        }
+                        _ => None,
+                    };
+                    Err(problem.map_or(error, StartError::Setup))
+                }
+                other => other,
+            };
             let _ = tx.send(Internal::Started { generation, result });
         });
         if let Some(old) = self.resolving.replace(task.abort_handle()) {
@@ -632,9 +651,7 @@ impl super::Worker {
         // Current audio gets the CPU/network first. The existing accepted-load
         // callback resumes this same prefetch path; cached successors and quick
         // skips still share their in-flight resolver request.
-        if self.account_checking
-            || (cfg!(feature = "menubar") && self.starting && self.current_entry.is_none())
-        {
+        if self.account_checking || (cfg!(feature = "menubar") && self.current_entry.is_none()) {
             return;
         }
         let Some(pos) = self.pos else { return };
@@ -934,11 +951,12 @@ impl super::Worker {
                             Err(error) => self.fail(&track, &format!("{error:#}")).await,
                         }
                     }
+                    Err(StartError::Setup(error)) => {
+                        self.park_failure(PlaybackFailure::Setup(error));
+                    }
                     Err(StartError::Player(error)) => {
-                        self.starting = false;
-                        self.update_transport();
-                        self.sink.send(Event::Error(format!(
-                            "Couldn't start the audio player: {error:#}"
+                        self.park_failure(PlaybackFailure::Message(format!(
+                            "Couldn't start the audio player. {error:#}. Press Play to retry."
                         )));
                     }
                     Err(StartError::Stream(error)) => {
@@ -1019,7 +1037,7 @@ impl super::Worker {
                 tracks,
                 autoplay,
             } => {
-                if epoch != self.epoch {
+                if epoch != self.epoch || (autoplay && !self.extending) {
                     return;
                 }
                 if autoplay {
@@ -1063,7 +1081,11 @@ impl super::Worker {
                 if generation != self.generation {
                     return;
                 }
-                if online {
+                if online && cfg!(feature = "menubar") {
+                    self.park_failure(PlaybackFailure::Message(format!(
+                        "Couldn't play “{title}”. Press Play to retry or choose Next."
+                    )));
+                } else if online {
                     self.sink.send(Event::Error(format!(
                         "Couldn't play “{title}”, skipped it. {error}"
                     )));
@@ -1073,9 +1095,11 @@ impl super::Worker {
                     self.waiting_for_network = true;
                     self.state.loading = true;
                     self.emit(true);
-                    self.sink.send(Event::Error(format!(
-                        "No connection. “{title}” will play when it's back."
-                    )));
+                    if !cfg!(feature = "menubar") {
+                        self.sink.send(Event::Error(format!(
+                            "No connection. “{title}” will play when it's back."
+                        )));
+                    }
                     let client = self.client.clone();
                     let tx = self.internal_tx.clone();
                     let task = tokio::spawn(async move {
@@ -1197,6 +1221,25 @@ impl super::Worker {
         self.resume_at = None;
     }
 
+    fn park_failure(&mut self, failure: PlaybackFailure) {
+        self.generation += 1;
+        self.cancel_resolution();
+        self.ready_next = None;
+        // A radio reply for the failed song must not refill the parked queue.
+        self.extending = false;
+        self.advance_pending = false;
+        self.recovering_generation = None;
+        self.play_requested = false;
+        self.starting = false;
+        self.waiting_for_network = false;
+        self.buffering = false;
+        self.seeking = false;
+        self.idle = true;
+        self.update_transport();
+        self.save_session(true);
+        self.sink.send(Event::PlaybackFailed(failure));
+    }
+
     /// Reopen the same queue entry without resetting its offset or play history.
     fn recover_current(&mut self, track: &Track) {
         if !self.fresh_playback_allowed() {
@@ -1204,6 +1247,7 @@ impl super::Worker {
             self.update_transport();
             return;
         }
+        self.recovering_generation = Some(self.generation);
         self.waiting_for_network = false;
         self.starting = true;
         self.idle = true;
@@ -1215,8 +1259,7 @@ impl super::Worker {
         self.resolve_prepared(&track.video_id, preparation);
     }
 
-    /// A track failed: retry once with a freshly resolved stream; then skip,
-    /// unless YouTube is unreachable, in which case wait for the connection.
+    /// Retry once with a fresh stream, then check whether YouTube is reachable.
     async fn fail(&mut self, track: &Track, error: &str) {
         log::warn!("playback failed: {error}");
         self.retire_entry();
@@ -1237,6 +1280,7 @@ impl super::Worker {
             self.recover_current(track);
             return;
         }
+        self.recovering_generation = Some(self.generation);
         self.starting = true;
         self.update_transport();
         let generation = self.generation;
@@ -1465,6 +1509,7 @@ impl super::Worker {
                         self.asked.elapsed().as_secs_f64()
                     );
                 }
+                self.recovering_generation = None;
                 self.starting = false;
                 self.buffering = false;
                 self.seeking = false;
@@ -1510,14 +1555,15 @@ impl super::Worker {
                     && let Some(track) = self.current().cloned()
                 {
                     if recent {
-                        self.play_requested = false;
-                        self.sink.send(Event::Error(
+                        self.park_failure(PlaybackFailure::Message(
                             "The audio player keeps stopping. Press Play to try again.".into(),
                         ));
                     } else {
-                        self.sink.send(Event::Error(
-                            "The audio player stopped unexpectedly. Resuming the song.".into(),
-                        ));
+                        if !cfg!(feature = "menubar") {
+                            self.sink.send(Event::Error(
+                                "The audio player stopped unexpectedly. Resuming the song.".into(),
+                            ));
+                        }
                         self.recover_current(&track);
                     }
                 }

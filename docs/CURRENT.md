@@ -8,7 +8,9 @@
 
 On Linux with mpv 0.42.0 and null audio output, the worker played a generated 90-second PCM file past 65 seconds. After its private player process exited, the replacement resumed within two seconds of the saved position. When the child exited while paused, the worker waited for Play and resumed within the same tolerance. Worker tests also cover fresh-stream retry, reconnection, stale replies and streams without a usable offset.
 
-Audible recovery, Control Center, network loss on a live song, device switching and sleep/wake still need a Mac check. [Playback behavior](MACOS.md#playback-path)
+On M1 Pro, the isolated AppKit recovery candidate played synthetic audio through mpv 0.42.0. Playing and paused child exits preserved the selected recording and offset. A fresh stream resumed playback, a second rapid exit waited for Play, and later Next and Pause commands took precedence over recovery. The candidate mpv process had an active route to the built-in speakers. Acoustic continuity, Control Center, a live YouTube interruption, physical device changes and system sleep/wake still need separate checks.
+
+The menu-core tests also cover terminal failure with the queue parked, late autoplay replies, recovery phase changes and bounded tool diagnosis. [Playback behavior](MACOS.md#playback-path)
 
 ## Native runtime correction
 

@@ -31,7 +31,9 @@ use tokio::sync::mpsc;
 
 use crate::equalizer::Equalizer;
 use crate::innertube::{ApiError, Client, Stream};
-use crate::model::{Account, Lyrics, Page, Playback, Repeat, Sleep, Target, Track, WatchNext};
+use crate::model::{
+    Account, Lyrics, Page, Playback, PlaybackPhase, Repeat, Sleep, Target, Track, WatchNext,
+};
 use crate::mpv::{Mpv, MpvEvent};
 use crate::parse::{self, More};
 use crate::paths::Paths;
@@ -149,6 +151,21 @@ pub enum Command {
     QuickSearch(String),
 }
 
+/// Playback feedback expires when the user retries or plays another selection.
+pub enum PlaybackFailure {
+    Setup(crate::platform::SetupError),
+    Message(String),
+}
+
+impl PlaybackFailure {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Setup(error) => &error.message,
+            Self::Message(message) => message,
+        }
+    }
+}
+
 pub enum Event {
     Account(Account),
     Page {
@@ -178,6 +195,7 @@ pub enum Event {
     /// The queue in play order.
     Queue(Vec<Track>),
     Playback(Playback),
+    PlaybackFailed(PlaybackFailure),
     /// A readable error for the error strip.
     Error(String),
     /// The browser profiles signed in to YouTube, and the one in use.
@@ -407,6 +425,7 @@ struct Worker {
     /// Bumped whenever a play request replaces the queue.
     epoch: u64,
     retried: bool,
+    recovering_generation: Option<u64>,
     reported: bool,
     /// An autoplay radio fetch for the current epoch is in flight.
     extending: bool,
@@ -490,6 +509,7 @@ impl Worker {
             generation: 0,
             epoch: 0,
             retried: false,
+            recovering_generation: None,
             reported: false,
             extending: false,
             advance_pending: false,
@@ -822,6 +842,21 @@ impl Worker {
             return;
         }
         self.last_emit = Instant::now();
+        self.state.phase = self.state.loading.then(|| {
+            if self.waiting_for_network {
+                PlaybackPhase::Offline
+            } else if self.recovering_generation == Some(self.generation) {
+                PlaybackPhase::Recovering
+            } else if self.starting {
+                PlaybackPhase::Starting
+            } else if self.seeking {
+                PlaybackPhase::Seeking
+            } else if self.buffering {
+                PlaybackPhase::Buffering
+            } else {
+                PlaybackPhase::Starting
+            }
+        });
         self.state.next_ready = self.appended.is_some() || self.decks.cued.is_some();
         self.sink.send(Event::Playback(self.state.clone()));
     }

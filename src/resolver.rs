@@ -112,6 +112,14 @@ pub struct Resolver {
     runs: AtomicU64,
 }
 
+pub(crate) fn valid_song_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -734,12 +742,7 @@ impl Resolver {
         speculative: bool,
         session: &CookieSession,
     ) -> Result<Stream> {
-        if video_id.is_empty()
-            || video_id.len() > 64
-            || !video_id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        {
+        if !valid_song_id(video_id) {
             bail!("Invalid YouTube song identifier");
         }
         let copy = {

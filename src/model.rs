@@ -295,6 +295,17 @@ pub struct SleepTimer {
     pub deadline: Option<std::time::Instant>,
 }
 
+/// The operation keeping the selected entry from producing audio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaybackPhase {
+    Starting,
+    Recovering,
+    Offline,
+    Seeking,
+    Buffering,
+}
+
 /// Where playback is, as the interface draws it. The queue itself is sent
 /// separately, in play order, when it changes; `index` points into it.
 #[derive(Clone, Debug, Default)]
@@ -303,6 +314,7 @@ pub struct Playback {
     pub playing: bool,
     /// Resolving or buffering.
     pub loading: bool,
+    pub phase: Option<PlaybackPhase>,
     pub position: f64,
     pub duration: f64,
     pub volume: f64,

@@ -341,6 +341,135 @@ async fn outgoing_player_exit_leaves_the_pending_queue_in_charge() {
     }
 }
 
+#[tokio::test]
+async fn loading_phase_tracks_recovery_offline_and_user_transport() {
+    let (mut worker, _dir, _) = playing().await;
+    assert_eq!(worker.state.phase, None);
+    property(&mut worker, "paused-for-cache", json!(true)).await;
+    assert_eq!(worker.state.phase, Some(PlaybackPhase::Buffering));
+    property(&mut worker, "seeking", json!(true)).await;
+    assert_eq!(worker.state.phase, Some(PlaybackPhase::Seeking));
+    stream_error(&mut worker).await;
+    assert_eq!(worker.state.phase, Some(PlaybackPhase::Recovering));
+    worker.cancel_resolution();
+    worker
+        .internal(Internal::Failed {
+            generation: worker.generation,
+            title: "fixture".into(),
+            error: "offline".into(),
+            online: false,
+        })
+        .await;
+    assert_eq!(worker.state.phase, Some(PlaybackPhase::Offline));
+    let stale = worker.generation;
+    worker.command(Command::TogglePause).await;
+    worker
+        .internal(Internal::Online { generation: stale })
+        .await;
+    assert_eq!(worker.state.phase, None);
+    assert!(!worker.state.playing);
+    worker.command(Command::TogglePause).await;
+    assert_eq!(worker.state.phase, Some(PlaybackPhase::Starting));
+    worker.cancel_resolution();
+}
+
+#[tokio::test]
+async fn terminal_failure_parks_the_queue_until_manual_play() {
+    for setup_failure in [false, true] {
+        let (mut worker, _dir, mut commands) = playing().await;
+        let (tx, events) = std::sync::mpsc::channel();
+        worker.sink.tx = tx;
+        let player = worker.mpv.clone().unwrap();
+        worker
+            .queue
+            .add_to_queue(worker.pos, vec![track("fixture/next")]);
+        worker.state.autoplay = true;
+        worker.state.repeat = Repeat::All;
+        worker.extending = true;
+        let queue_ids: Vec<_> = (0..worker.queue.len())
+            .map(|i| worker.queue.id(i))
+            .collect();
+        stream_error(&mut worker).await;
+        worker.cancel_resolution();
+        let stale = worker.generation;
+        if setup_failure {
+            worker
+                .internal(Internal::Started {
+                    generation: stale,
+                    result: Err(StartError::Setup(crate::platform::SetupError {
+                        tool: "yt-dlp",
+                        command: "brew install yt-dlp".into(),
+                        message: "yt-dlp is missing".into(),
+                    })),
+                })
+                .await;
+            assert!(
+                events
+                    .try_iter()
+                    .any(|e| matches!(e, Event::PlaybackFailed(PlaybackFailure::Setup(_))))
+            );
+        } else {
+            worker
+                .internal(Internal::Failed {
+                    generation: stale,
+                    title: "fixture".into(),
+                    error: "unavailable".into(),
+                    online: true,
+                })
+                .await;
+            assert!(events.try_iter().any(|e| matches!(e, Event::PlaybackFailed(PlaybackFailure::Message(m)) if m.contains("Play to retry"))));
+        }
+        worker
+            .internal(Internal::Extended {
+                epoch: worker.epoch,
+                autoplay: true,
+                tracks: vec![track("fixture/late-radio")],
+            })
+            .await;
+        assert_eq!(worker.pos, Some(0));
+        assert_eq!(worker.current().unwrap().video_id, TRACK);
+        assert_eq!(
+            (0..worker.queue.len())
+                .map(|i| worker.queue.id(i))
+                .collect::<Vec<_>>(),
+            queue_ids
+        );
+        assert_eq!(worker.resume_at, Some(OFFSET));
+        assert!(
+            worker.resolving.is_none() && !worker.play_requested && worker.state.phase.is_none()
+        );
+        assert!(!worker.state.playing && !worker.state.loading);
+        // Even a diagnostic already waiting in the worker's inbox cannot
+        // overwrite the terminal feedback or start an old selected entry.
+        worker
+            .internal(Internal::Started {
+                generation: stale,
+                result: Err(StartError::Setup(crate::platform::SetupError {
+                    tool: "mpv",
+                    command: "brew install mpv".into(),
+                    message: "late".into(),
+                })),
+            })
+            .await;
+        assert!(
+            events
+                .try_iter()
+                .all(|e| !matches!(e, Event::PlaybackFailed(_)))
+        );
+        // The retry must not start a network request for synthetic successor metadata.
+        worker.state.autoplay = false;
+        worker.remember_player("fixture/next".into(), sound::PlayerInfo::default());
+        worker.command(Command::TogglePause).await;
+        resolved(&mut worker, player).await;
+        assert_load(&mut commands, Some(OFFSET));
+        worker
+            .mpv_event(MpvEvent::PlaybackRestart { entry: ENTRY })
+            .await;
+        assert!(worker.state.playing && worker.state.phase.is_none());
+        worker.cancel_resolution();
+    }
+}
+
 async fn drive_until(worker: &mut Worker, done: impl Fn(&Worker) -> bool) {
     tokio::time::timeout(Duration::from_secs(8), async {
         while !done(worker) {

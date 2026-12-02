@@ -14,8 +14,8 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::backend::{Backend, Command, Event};
-use crate::model::{Account, Item, LikeStatus, Page, Target};
+use crate::backend::{Backend, Command, Event, PlaybackFailure};
+use crate::model::{Account, Item, LikeStatus, Page, PlaybackPhase, Target};
 use crate::parse::More;
 use crate::paths::Paths;
 use crate::single_instance::{self, Message};
@@ -108,6 +108,8 @@ struct MenuSnapshot<'a> {
     track: Option<MenuTrack<'a>>,
     playing: bool,
     loading: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    playback_phase: Option<PlaybackPhase>,
     position: f64,
     duration: f64,
     volume: f64,
@@ -124,6 +126,10 @@ struct MenuSnapshot<'a> {
     pages: Option<Vec<&'a MenuPage>>,
     notice: Option<&'a str>,
     error: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    setup_error: Option<&'a crate::platform::SetupError>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    playback_error: Option<&'a str>,
     adding: bool,
     show: bool,
     quit: bool,
@@ -315,6 +321,7 @@ struct Core {
     catalog_key: Option<String>,
     notice: Option<String>,
     error: Option<String>,
+    playback_failure: Option<PlaybackFailure>,
     pending_add: Option<u64>,
     quit: bool,
     show: bool,
@@ -425,6 +432,7 @@ impl Core {
                     bail!("Open this playlist and choose Play");
                 }
                 self.error = None;
+                self.playback_failure = None;
                 let source =
                     source.map(|s| s.chars().filter(|c| !c.is_control()).take(160).collect());
                 self.backend.send(Command::PlayNative {
@@ -500,6 +508,7 @@ impl Core {
                 self.backend.send(Command::Reconnect);
             }
             Request::Dismiss => {
+                self.playback_failure = None;
                 self.error = None;
                 self.notice = None;
             }
@@ -514,6 +523,7 @@ impl Core {
         self.catalog_key = None;
         self.catalog_dirty = true;
         self.pending_add = None;
+        self.playback_failure = None;
         self.notice = None;
         self.error = None;
     }
@@ -662,6 +672,10 @@ impl Core {
                         }
                     }
                 }
+                Event::PlaybackFailed(failure) => self.playback_failure = Some(failure),
+                Event::Playback(playback) if playback.loading || playback.playing => {
+                    self.playback_failure = None;
+                }
                 Event::Error(error) => self.error = Some(error),
                 _ => {}
             }
@@ -690,6 +704,7 @@ impl Core {
             track,
             playing: pb.playing,
             loading: pb.loading,
+            playback_phase: pb.phase,
             position: pb.position,
             duration: pb.duration,
             volume: pb.volume,
@@ -712,7 +727,18 @@ impl Core {
                 .collect(),
             pages,
             notice: self.notice.as_deref(),
-            error: self.error.as_deref(),
+            error: self
+                .error
+                .as_deref()
+                .or_else(|| self.playback_failure.as_ref().map(PlaybackFailure::message)),
+            playback_error: match &self.playback_failure {
+                Some(PlaybackFailure::Message(error)) => Some(error),
+                _ => None,
+            },
+            setup_error: match &self.playback_failure {
+                Some(PlaybackFailure::Setup(error)) => Some(error),
+                _ => None,
+            },
             adding: self.pending_add.is_some(),
             show: std::mem::take(&mut self.show),
             quit: self.quit,
@@ -821,6 +847,7 @@ pub extern "C" fn ytfast_start(wake: extern "C" fn()) -> *mut c_char {
                 catalog_key: None,
                 notice: None,
                 error: None,
+                playback_failure: None,
                 pending_add: None,
                 show: false,
                 quit: false,

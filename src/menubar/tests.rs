@@ -140,6 +140,7 @@ fn snapshot_fixture(pages: Option<Vec<&MenuPage>>) -> MenuSnapshot<'_> {
         }),
         playing: true,
         loading: false,
+        playback_phase: None,
         position: 12.5,
         duration: 180.0,
         volume: 70.0,
@@ -159,6 +160,8 @@ fn snapshot_fixture(pages: Option<Vec<&MenuPage>>) -> MenuSnapshot<'_> {
         pages,
         notice: Some("Added to playlist"),
         error: None,
+        setup_error: None,
+        playback_error: None,
         adding: false,
         show: true,
         quit: false,
@@ -204,6 +207,29 @@ fn borrowed_snapshot_preserves_native_wire_contract() {
         "notice": "Added to playlist", "error": null, "adding": false, "show": true, "quit": false
     });
     assert_eq!(actual, expected);
+
+    snapshot.playback_phase = Some(PlaybackPhase::Recovering);
+    let issue = crate::platform::SetupError {
+        tool: "mpv",
+        message: "mpv is missing".into(),
+        command: "brew install mpv".into(),
+    };
+    snapshot.setup_error = Some(&issue);
+    let feedback = serde_json::to_value(&snapshot).unwrap();
+    assert_eq!(feedback["playback_phase"], "recovering");
+    assert_eq!(
+        feedback["setup_error"],
+        json!({
+            "tool": "mpv", "message": "mpv is missing", "command": "brew install mpv"
+        })
+    );
+
+    snapshot.setup_error = None;
+    snapshot.playback_error = Some("Press Play to retry");
+    assert_eq!(
+        serde_json::to_value(&snapshot).unwrap()["playback_error"],
+        "Press Play to retry"
+    );
 
     // A clean catalogue means null (retain native pages), while an emptied
     // catalogue means [] (clear native pages). Neither key may be omitted.

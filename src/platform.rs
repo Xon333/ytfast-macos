@@ -1,5 +1,9 @@
 //! Small process-boundary helpers; no changes to the audio engine or API.
 
+mod setup;
+pub use setup::SetupError;
+pub(crate) use setup::Tool;
+
 use std::fs::{File, OpenOptions};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
