@@ -8,9 +8,15 @@
 
 On Linux with mpv 0.42.0 and null audio output, the worker played a generated 90-second PCM file past 65 seconds. After its private player process exited, the replacement resumed within two seconds of the saved position. When the child exited while paused, the worker waited for Play and resumed within the same tolerance. Worker tests also cover fresh-stream retry, reconnection, stale replies and streams without a usable offset.
 
-On M1 Pro, the isolated AppKit recovery candidate played synthetic audio through mpv 0.42.0. Playing and paused child exits preserved the selected recording and offset. A fresh stream resumed playback, a second rapid exit waited for Play, and later Next and Pause commands took precedence over recovery. The candidate mpv process had an active route to the built-in speakers. Acoustic continuity, Control Center, a live YouTube interruption, physical device changes and system sleep/wake still need separate checks.
+On M1 Pro, the isolated AppKit recovery candidate played synthetic audio through mpv 0.42.0. Playing and paused child exits preserved the selected recording and offset. A fresh stream resumed playback, a second rapid exit waited for Play, and later Next and Pause commands took precedence over recovery. The candidate mpv process had an active 48 kHz route to the unmuted built-in speakers before and after the interruption. The decoded tone measured about −23 dBFS RMS. Acoustic continuity, a live YouTube interruption, physical device changes and system sleep/wake still need separate checks.
 
-The menu-core tests also cover terminal failure with the queue parked, late autoplay replies, recovery phase changes and bounded tool diagnosis. [Playback behavior](MACOS.md#playback-path)
+The menu-core tests also cover terminal failure with the queue parked, late autoplay replies, recovery phase changes and bounded tool diagnosis.
+
+## Native player checks
+
+On M1 Pro, the compact fixture measured 360 × 196 points and the four-row expanded fixture measured 360 × 418. The selected song, playback state and collection fit in both layouts. The setup view showed a selectable repair command. The comparison uses the same synthetic catalogue and foreground window on both sides. The baseline views were captured separately from their old status-item timing check. [Compact and expanded before and after](evidence/compact-expanded-comparison.png)
+
+The AppKit fixture passed its 53 existing checks, 10 compact checks, 11 playback and keyboard check groups, and 20 popover dismissal cycles. Space activated the focused control, including Shuffle and Connect. Restoring the previous handler reproduced an unwanted playback toggle on Shuffle. The fixture checked the MediaPlayer publisher inside the app. During real speaker playback, an external accessibility check found the selected synthetic title in the Now Playing tile of the macOS Control Center window. [Playback behavior](MACOS.md#playback-path)
 
 ## Native runtime correction
 

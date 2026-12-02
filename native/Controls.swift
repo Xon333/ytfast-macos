@@ -311,16 +311,19 @@ final class MusicCell: NSTableCellView {
         ])
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-    func configure(_ row: Row, adding: Bool, current: Bool, playing: Bool, loading: Bool = false, enabled: Bool = true, shuffled: Bool = false) {
+    func configure(_ row: Row, adding: Bool, current: Bool, action: PlaybackAction, loading: Bool, enabled: Bool, shuffled: Bool) {
         var detail = row.subtitle
         for prefix in ["Playlist · ", "Album · "] where detail.hasPrefix(prefix) { detail.removeFirst(prefix.count) }
         setText(title, row.title); setText(subtitle, detail)
         title.textColor = current ? NativeTheme.accent : NativeTheme.text
         isCollection = row.browse != nil; isAdding = adding
+        let playing = action == .pause
         icon.setSymbol(current ? (loading ? "ellipsis" : (playing ? "waveform" : "pause.fill")) : (isCollection ? "square.stack" : "music.note"))
         icon.active = current
         canPlay = !adding && row.play != nil; canAdd = !adding && row.video != nil
-        playActionButton.setSymbol(current && loading ? "stop.fill" : (current && playing ? "pause.fill" : (shuffled && isCollection ? "shuffle" : "play.fill")), current && loading ? "Cancel loading" : (current && playing ? "Pause" : "\(shuffled && isCollection ? "Shuffle" : "Play") \(row.title)"))
+        let shuffleCollection = shuffled && isCollection
+        playActionButton.setSymbol(current ? action.symbol : (shuffleCollection ? "shuffle" : "play.fill"),
+            current ? action.title : "\(shuffleCollection ? "Shuffle" : "Play") \(row.title)")
         addActionButton.setSymbol("plus", "Add \(row.title) to playlist")
         playActionButton.isEnabled = enabled; addActionButton.isEnabled = enabled
         let symbol = adding ? "plus" : (isCollection ? "chevron.right" : (current && loading ? "ellipsis" : (current && playing ? "speaker.wave.2.fill" : "play.fill")))

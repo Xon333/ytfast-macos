@@ -12,13 +12,55 @@ struct Page: Codable, Equatable {
     var key: String; var target: String; var title: String; var rows: [Row]
     var play: String?; var loading: Bool; var more: Bool; var message: String?
 }
+struct SetupError: Codable, Equatable {
+    let tool: String
+    let message: String
+    let command: String
+}
+
+enum PlaybackAction {
+    case play, pause, cancelStart, cancelRecovery
+    var title: String {
+        switch self {
+        case .play: return "Play"
+        case .pause: return "Pause"
+        case .cancelStart: return "Cancel loading"
+        case .cancelRecovery: return "Cancel recovery"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .play: return "play.fill"
+        case .pause: return "pause.fill"
+        case .cancelStart, .cancelRecovery: return "stop.fill"
+        }
+    }
+}
+
 struct State: Codable {
     var track: Song?; var playing = false; var loading = false
+    var playback_phase: String?; var playback_error: String?; var setup_error: SetupError?
     var position = 0.0; var duration = 0.0; var volume = 70.0; var shuffle = false; var normalize = true
     var format: String?; var source: String?; var signed_in = false; var account_checking = true; var account_unverified = false
     var account = "Connecting…"; var profiles: [Profile] = []; var profile: String?
     var pages: [Page]?; var notice: String?; var error: String?
     var adding = false; var show = false; var quit = false
+
+    var playbackDisplay: (status: String, action: PlaybackAction) {
+        if loading {
+            switch playback_phase {
+            case "recovering": return ("Resuming…", .cancelRecovery)
+            case "offline": return ("Waiting for network", .cancelRecovery)
+            case "buffering": return ("Buffering…", .pause)
+            case "seeking": return ("Seeking…", .pause)
+            default: return ("Starting…", .cancelStart)
+            }
+        }
+        if setup_error != nil { return ("Setup needed", .play) }
+        if playback_error != nil { return ("Playback stopped", .play) }
+        if playing { return ("Playing", .pause) }
+        return (track == nil ? "" : "Paused", .play)
+    }
 }
 
 protocol PlayerAPI { func send(_ action: [String: Any]) -> State? }
