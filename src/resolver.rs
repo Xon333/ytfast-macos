@@ -42,7 +42,7 @@ const AUDIO_FORMAT: &str = "bestaudio[protocol~='^(https?|m3u8(_native)?)$']";
 /// then prefer Opus and the better bitrate/sample rate within the same tier.
 const AUDIO_SORT: &str = "lang,quality,source,acodec,abr,asr";
 /// Print only the chosen audio's metadata and User-Agent, never cookie headers.
-const AUDIO_OUTPUT: &str = "%(.{format_id,url,acodec,abr,asr,audio_channels,vcodec,protocol})j\t%(ytfast_user_agent_json|NA)s";
+const AUDIO_OUTPUT: &str = "%(.{format_id,url,acodec,abr,asr,audio_channels,vcodec,protocol,live_status})j\t%(ytfast_user_agent_json|NA)s";
 /// A hyphen in an output-template field is arithmetic, so the old
 /// `http_headers.User-Agent` silently produced NA. Select just this header via
 /// yt-dlp's metadata parser without writing any other header to the pipe.
@@ -130,6 +130,10 @@ pub fn describe(itag: u32) -> String {
 }
 
 impl Stream {
+    pub(crate) fn fixed_timeline(&self) -> Option<bool> {
+        self.audio.as_ref().and_then(|audio| audio.fixed_timeline)
+    }
+
     /// Accurate source metadata where known, without inventing a fixed VBR rate.
     pub fn description(&self) -> String {
         let Some(audio) = &self.audio else {
@@ -178,6 +182,7 @@ struct ResolvedAudio {
     audio_channels: Option<f64>,
     vcodec: Option<String>,
     protocol: Option<String>,
+    live_status: Option<String>,
 }
 
 /// Validate the subprocess contract before handing a URL to the audio engine.
@@ -235,6 +240,10 @@ fn parse_audio(stdout: &[u8]) -> Result<Stream> {
             bitrate_kbps: audio.abr.filter(|b| b.is_finite() && *b > 0.0),
             sample_rate_hz: audio.asr.and_then(positive_integer),
             channels: audio.audio_channels.and_then(positive_integer),
+            fixed_timeline: audio
+                .live_status
+                .as_deref()
+                .map(|status| matches!(status, "not_live" | "was_live")),
         }),
     })
 }
@@ -841,8 +850,10 @@ mod tests {
 
     #[test]
     fn source_quality_metadata_survives_account_scoped_cache_reuse() {
-        let selected =
-            parse_audio(format!("{}\t\"fixture-agent\"\n", audio_metadata()).as_bytes()).unwrap();
+        let mut audio = audio_metadata();
+        audio["live_status"] = "post_live".into();
+        let selected = parse_audio(format!("{audio}\t\"fixture-agent\"\n").as_bytes()).unwrap();
+        assert_eq!(selected.fixed_timeline(), Some(false));
         assert_eq!(selected.itag, 774);
         assert_eq!(selected.user_agent.as_deref(), Some("fixture-agent"));
         assert_eq!(
@@ -857,6 +868,10 @@ mod tests {
         let restored = Resolver::new(dir.0.clone());
         assert!(restored.cached("song").is_none());
         restored.set_cookie_file(Some(dir.0.join("cookies-a-new")), Some("account-a".into()));
+        assert_eq!(
+            restored.cached("song").unwrap().fixed_timeline(),
+            Some(false)
+        );
         assert_eq!(
             restored.cached("song").unwrap().description(),
             selected.description()
@@ -1007,6 +1022,7 @@ mod tests {
         for (case, formats, expected) in cases {
             let fixture = json!({
                 "id": "fixture", "title": "Synthetic audio", "formats": formats,
+                "live_status": "not_live",
                 "http_headers": {"User-Agent": "ytfast-fixture"},
                 "_format_sort_fields": ["quality", "res", "fps", "hdr:12", "source", "vcodec", "channels", "acodec", "lang", "proto"],
             });
@@ -1051,6 +1067,7 @@ mod tests {
                 expected,
                 "{case}"
             );
+            assert_eq!(selected.fixed_timeline(), Some(true));
             assert!(selected.description().contains("kbps"));
         }
     }

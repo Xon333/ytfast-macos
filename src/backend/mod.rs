@@ -332,7 +332,6 @@ enum Internal {
     Extended {
         epoch: u64,
         tracks: Vec<Track>,
-        then_play: bool,
         autoplay: bool,
     },
     /// A track failed twice; `online` says whether YouTube is reachable.
@@ -370,6 +369,7 @@ struct Appended {
     /// Its queue entry.
     id: u64,
     format: String,
+    fixed_timeline: Option<bool>,
     /// mpv's playlist entry id.
     entry: i64,
     /// The loudness gain it was queued with.
@@ -421,8 +421,11 @@ struct Worker {
     /// mpv's `pause` and `idle-active`: playing means neither.
     paused: bool,
     idle: bool,
-    /// Where the current song starts when it next loads: a restored
-    /// session's position, or a seek made before Play.
+    /// Transport intent survives transient mpv properties and delayed acknowledgments.
+    play_requested: bool,
+    /// A fixed timeline, qualified for full seeking when the entry starts playback.
+    can_resume: bool,
+    /// Start offset for a restored selection, pending seek, or interrupted file.
     resume_at: Option<f64>,
     /// The current song's resolve and the next song's prefetch, stopped
     /// when they no longer apply.
@@ -503,6 +506,8 @@ impl Worker {
             last_emit: Instant::now(),
             paused: false,
             idle: true,
+            play_requested: false,
+            can_resume: false,
             resume_at: None,
             resolving: None,
             prefetching: None,

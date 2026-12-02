@@ -376,6 +376,7 @@ impl super::Worker {
                     next: Appended {
                         id,
                         format: stream.description(),
+                        fixed_timeline: stream.fixed_timeline(),
                         entry,
                         gain,
                     },
@@ -432,6 +433,7 @@ impl super::Worker {
         self.current_entry = Some(cued.next.entry);
         self.idle = false;
         self.paused = false;
+        self.play_requested = true;
         self.state.position = 0.0;
         self.decks.position_at = Instant::now();
         if let Some(old) = outgoing {
@@ -453,6 +455,7 @@ impl super::Worker {
         self.advanced(cued.next).await;
         // This deck was already decoded and waiting paused before the swap.
         // Resuming it need not emit another playback-restart event.
+        self.confirm_seekability().await;
         self.starting = false;
         self.buffering = false;
         self.seeking = false;
