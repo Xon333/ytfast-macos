@@ -406,7 +406,7 @@ impl super::Worker {
             return false;
         };
         if self.decks.tail.is_some()
-            || self.paused
+            || self.transport_paused()
             || self.state.duration <= 0.0
             || !self.blends_into(id)
         {

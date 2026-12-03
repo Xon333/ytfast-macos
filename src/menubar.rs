@@ -1,20 +1,21 @@
 //! Renderer-free front end. Swift owns one NSStatusItem; this bridge owns the
 //! existing Rust backend. JSON crosses an in-process C boundary, never a server.
-//! All exported functions are called on the main thread. Network/audio work
-//! stays on the backend runtime; its wake callback only schedules a main-queue tick.
+//! The CLI claims the instance before AppKit starts. Swift runs the bridge on a
+//! serial queue and delivers snapshots on its main run loop.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char};
 use std::fs::File;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::backend::{Backend, Command, Event, PlaybackFailure};
+use crate::backend::{Backend, Command, Event, PlaybackFailure, Transport};
 use crate::model::{Account, Item, LikeStatus, Page, PlaybackPhase, Target};
 use crate::parse::More;
 use crate::paths::Paths;
@@ -24,8 +25,30 @@ const LIBRARY: &str = "FEmusic_liked_playlists";
 const MAX_PAGES: usize = 8;
 const MAX_ROWS: usize = 1000;
 
-thread_local! {
-    static CORE: RefCell<Option<Core>> = const { RefCell::new(None) };
+// A serial DispatchQueue can change OS threads between calls.
+static BRIDGE: Mutex<Option<Bridge>> = Mutex::new(None);
+
+enum Bridge {
+    Starting {
+        instance: Instance,
+        messages: std::sync::mpsc::Receiver<Message>,
+        wake: extern "C" fn(),
+    },
+    Ready(Box<Core>),
+}
+
+struct Instance {
+    #[cfg(target_os = "macos")]
+    session: crate::platform::SessionFiles,
+    runtime: PathBuf,
+    // Release the lock after cleaning up the listener and session exports.
+    _lock: File,
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.runtime.join("ytfast.sock"));
+    }
 }
 
 /// No artwork, rich text, or renderer resources enter a native menu.
@@ -88,9 +111,9 @@ struct MenuPage {
 }
 
 #[derive(Serialize)]
-struct MenuTrack<'a> {
-    id: &'a str,
-    title: &'a str,
+struct MenuTrack {
+    id: String,
+    title: String,
     artist: String,
 }
 
@@ -105,9 +128,10 @@ struct MenuProfile<'a> {
 /// Swift decodes the same catalogue on the other side of this boundary.
 #[derive(Serialize)]
 struct MenuSnapshot<'a> {
-    track: Option<MenuTrack<'a>>,
+    track: Option<MenuTrack>,
     playing: bool,
     loading: bool,
+    pending_selection: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     playback_phase: Option<PlaybackPhase>,
     position: f64,
@@ -187,9 +211,7 @@ impl PageEntry {
         }
         self.page.message = page.message;
         for (index, shelf) in page.shelves.into_iter().enumerate() {
-            self.page
-                .rows
-                .extend(shelf.items.into_iter().map(MenuRow::from_item));
+            self.append_rows(shelf.items);
             if let Some(token) = shelf.continuation {
                 self.tokens.push(Continuation {
                     token,
@@ -208,9 +230,15 @@ impl PageEntry {
         self.finish();
     }
 
+    fn append_rows(&mut self, items: Vec<Item>) {
+        let remaining = MAX_ROWS - self.page.rows.len();
+        self.page
+            .rows
+            .extend(items.into_iter().take(remaining).map(MenuRow::from_item));
+    }
+
     fn finish(&mut self) {
         if self.page.rows.len() >= MAX_ROWS {
-            self.page.rows.truncate(MAX_ROWS);
             self.tokens.clear();
             self.page.message =
                 Some("Showing the first 1,000 entries. Open YouTube Music for the rest.".into());
@@ -228,9 +256,7 @@ impl PageEntry {
         let old = self.tokens.remove(index);
         match more {
             More::Items { items, next } => {
-                self.page
-                    .rows
-                    .extend(items.into_iter().map(MenuRow::from_item));
+                self.append_rows(items);
                 if let Some(token) = next {
                     self.tokens.push(Continuation {
                         token,
@@ -240,9 +266,7 @@ impl PageEntry {
             }
             More::Shelves { shelves, next } => {
                 for shelf in shelves {
-                    self.page
-                        .rows
-                        .extend(shelf.items.into_iter().map(MenuRow::from_item));
+                    self.append_rows(shelf.items);
                     if let Some(token) = shelf.continuation {
                         self.tokens.push(Continuation {
                             token,
@@ -284,8 +308,11 @@ enum Request {
     },
     Transport {
         action: String,
+        video: Option<String>,
     },
-    Shuffle,
+    Shuffle {
+        enabled: Option<bool>,
+    },
     Volume {
         value: f64,
     },
@@ -294,6 +321,7 @@ enum Request {
     },
     Seek {
         value: f64,
+        video: Option<String>,
     },
     Add {
         playlist: String,
@@ -310,15 +338,13 @@ enum Request {
 struct Core {
     backend: Backend,
     messages: std::sync::mpsc::Receiver<Message>,
-    _lock: File,
-    paths: Paths,
+    _instance: Instance,
     account: Account,
     profiles: Vec<crate::auth::Profile>,
     profile: Option<String>,
     pages: HashMap<String, PageEntry>,
     seq: u64,
-    catalog_dirty: bool,
-    catalog_key: Option<String>,
+    visible: VisiblePage,
     notice: Option<String>,
     error: Option<String>,
     playback_failure: Option<PlaybackFailure>,
@@ -355,32 +381,35 @@ impl Core {
             }
         }
         self.seq += 1;
+        self.visible.changed(&key);
         if let Some(entry) = self.pages.get_mut(&key) {
             entry.refresh(self.seq);
         } else {
             self.pages
                 .insert(key, PageEntry::new(target.clone(), self.seq));
         }
-        self.catalog_dirty = true;
         self.backend.send(Command::Page {
             target,
             seq: self.seq,
         });
     }
 
-    fn transport(&self, action: &str) -> Result<()> {
-        let now = self.backend.now.borrow();
+    fn transport(&self, action: &str, video: Option<String>) -> Result<()> {
         let command = match action {
-            "play" if now.playback.playing || now.playback.loading => return Ok(()),
-            "pause" if !now.playback.playing && !now.playback.loading => return Ok(()),
-            "play" | "pause" | "toggle" => Command::TogglePause,
+            "play" => Command::Transport {
+                action: Transport::Play,
+                video,
+            },
+            "pause" => Command::Transport {
+                action: Transport::Pause,
+                video,
+            },
+            "toggle" => Command::TogglePause,
             "next" => Command::Next,
             "previous" => Command::Previous,
             _ => bail!("Unknown playback command"),
         };
-        if now.track().is_some() || now.playback.loading {
-            self.backend.send(command);
-        }
+        self.backend.send(command);
         Ok(())
     }
 
@@ -388,8 +417,7 @@ impl Core {
         match request {
             Request::Poll => {}
             Request::Collapse => {
-                self.catalog_key = None;
-                self.catalog_dirty = true;
+                self.visible = VisiblePage::select(None);
             }
             Request::Browse { target, force } => {
                 if !matches!(self.account, Account::SignedIn { .. }) {
@@ -400,8 +428,7 @@ impl Core {
                 if matches!(target, Target::Watch { .. }) {
                     bail!("Expected a library page");
                 }
-                self.catalog_key = Some(target.key());
-                self.catalog_dirty = true;
+                self.visible.open(target.key());
                 self.browse(target, force);
             }
             Request::More { key } => {
@@ -412,13 +439,13 @@ impl Core {
                 if let Some(next) = entry.tokens.first() {
                     entry.pending = Some(next.token.clone());
                     entry.page.loading = true;
+                    self.visible.changed(&key);
                     self.backend.send(Command::More {
                         key,
                         token: next.token.clone(),
                         search: matches!(&entry.target, Target::Search { .. }),
                         shelf: next.shelf,
                     });
-                    self.catalog_dirty = true;
                 }
             }
             Request::Play {
@@ -441,8 +468,10 @@ impl Core {
                     collection,
                 });
             }
-            Request::Transport { action } => self.transport(&action)?,
-            Request::Shuffle => self.backend.send(Command::ToggleShuffle),
+            Request::Transport { action, video } => self.transport(&action, video)?,
+            Request::Shuffle { enabled } => self
+                .backend
+                .send(enabled.map_or(Command::ToggleShuffle, Command::SetShuffle)),
             Request::Volume { value } => {
                 if !value.is_finite() {
                     bail!("Invalid volume");
@@ -450,15 +479,14 @@ impl Core {
                 self.backend.send(Command::Volume(value.clamp(0.0, 100.0)));
             }
             Request::Normalize { enabled } => self.backend.send(Command::Normalize(enabled)),
-            Request::Seek { value } => {
+            Request::Seek { value, video } => {
                 if !value.is_finite() {
                     bail!("Invalid position");
                 }
-                let now = self.backend.now.borrow();
-                if now.track().is_some() && now.playback.duration > 0.0 {
-                    self.backend
-                        .send(Command::Seek(value.clamp(0.0, now.playback.duration)));
-                }
+                self.backend.send(Command::Transport {
+                    action: Transport::Seek(value),
+                    video,
+                });
             }
             Request::Add { playlist, video } => {
                 if !matches!(self.account, Account::SignedIn { .. }) {
@@ -520,8 +548,7 @@ impl Core {
     fn clear_account(&mut self) {
         self.account = Account::Checking;
         self.pages.clear();
-        self.catalog_key = None;
-        self.catalog_dirty = true;
+        self.visible = VisiblePage::select(None);
         self.pending_add = None;
         self.playback_failure = None;
         self.notice = None;
@@ -535,19 +562,19 @@ impl Core {
                 Message::Show => self.show = true,
                 Message::Quit => self.quit = true,
                 Message::Toggle => {
-                    let _ = self.transport("toggle");
+                    let _ = self.transport("toggle", None);
                 }
                 Message::Play => {
-                    let _ = self.transport("play");
+                    let _ = self.transport("play", None);
                 }
                 Message::Pause => {
-                    let _ = self.transport("pause");
+                    let _ = self.transport("pause", None);
                 }
                 Message::Next => {
-                    let _ = self.transport("next");
+                    let _ = self.transport("next", None);
                 }
                 Message::Previous => {
-                    let _ = self.transport("previous");
+                    let _ = self.transport("previous", None);
                 }
                 Message::Open(link) => {
                     if let Some(target) = crate::links::target_from_link(&link) {
@@ -619,7 +646,7 @@ impl Core {
                                 entry.page.message = Some(error);
                             }
                         }
-                        self.catalog_dirty = true;
+                        self.visible.changed(&key);
                     }
                 }
                 Event::More {
@@ -640,7 +667,7 @@ impl Core {
                                 entry.page.message = Some(error);
                             }
                         }
-                        self.catalog_dirty = true;
+                        self.visible.changed(&key);
                     }
                 }
                 Event::AccountEdited { op, result } if self.pending_add == Some(op) => {
@@ -683,14 +710,15 @@ impl Core {
     }
 
     fn snapshot(&mut self) -> Result<String> {
-        self.poll();
         let now = self.backend.now.borrow();
-        let pb = &now.playback;
+        let pb = now.playback.clone();
         let track = now.track().map(|t| MenuTrack {
-            id: &t.video_id,
-            title: &t.title,
+            id: t.video_id.clone(),
+            title: t.title.clone(),
             artist: t.artist_line(),
         });
+        // The worker can publish transport updates while we serialize a page.
+        drop(now);
         let (signed_in, status) = match &self.account {
             Account::Checking => (false, "Connecting…".to_owned()),
             Account::SignedIn { name, source, .. } => (true, format!("{name} · {source}")),
@@ -698,12 +726,12 @@ impl Core {
                 (false, reason.clone())
             }
         };
-        let pages = std::mem::take(&mut self.catalog_dirty)
-            .then(|| visible_pages(&self.pages, self.catalog_key.as_deref()));
+        let pages = self.visible.take(&self.pages);
         Ok(serde_json::to_string(&MenuSnapshot {
             track,
             playing: pb.playing,
             loading: pb.loading,
+            pending_selection: pb.pending_selection,
             playback_phase: pb.phase,
             position: pb.position,
             duration: pb.duration,
@@ -746,13 +774,36 @@ impl Core {
     }
 }
 
-fn visible_pages<'a>(
-    pages: &'a HashMap<String, PageEntry>,
-    key: Option<&str>,
-) -> Vec<&'a MenuPage> {
-    key.and_then(|key| pages.get(key))
-        .map(|entry| vec![&entry.page])
-        .unwrap_or_default()
+/// Keep the current page subscribed while other requests fill the cache.
+struct VisiblePage {
+    key: Option<String>,
+    dirty: bool,
+}
+
+impl VisiblePage {
+    fn select(key: Option<String>) -> Self {
+        Self { key, dirty: true }
+    }
+
+    fn changed(&mut self, key: &str) {
+        self.dirty |= self.key.as_deref() == Some(key);
+    }
+
+    fn open(&mut self, key: String) {
+        if self.key.as_ref() != Some(&key) {
+            *self = Self::select(Some(key));
+        }
+    }
+
+    fn take<'a>(&mut self, pages: &'a HashMap<String, PageEntry>) -> Option<Vec<&'a MenuPage>> {
+        std::mem::take(&mut self.dirty).then(|| {
+            self.key
+                .as_ref()
+                .and_then(|key| pages.get(key))
+                .map(|entry| vec![&entry.page])
+                .unwrap_or_default()
+        })
+    }
 }
 
 fn valid_video(id: &str) -> bool {
@@ -779,10 +830,11 @@ fn ffi_encoded_result(f: impl FnOnce() -> Result<String>) -> *mut c_char {
         .into_raw()
 }
 
-/// Start once on the main thread. `wake` must remain callable until shutdown;
+/// Forward a CLI command or claim the instance before starting AppKit.
+/// `wake` must remain callable until shutdown;
 /// it may run on any worker thread and must only enqueue nonblocking UI work.
 #[unsafe(no_mangle)]
-pub extern "C" fn ytfast_start(wake: extern "C" fn()) -> *mut c_char {
+pub extern "C" fn ytfast_claim(wake: extern "C" fn()) -> *mut c_char {
     ffi_result(|| {
         let args: Vec<String> = std::env::args().skip(1).collect();
         if matches!(
@@ -793,71 +845,116 @@ pub extern "C" fn ytfast_start(wake: extern "C" fn()) -> *mut c_char {
                 json!({"exit":0,"message":"YTfast menu bar: show | play | pause | toggle | next | previous | open <YouTube link> | quit"}),
             );
         }
-        let paths = Paths::new()?;
-        let message = match args.first() {
-            None => Message::Show,
-            Some(word) => Message::parse(word, args.get(1).map(String::as_str))
-                .context("Unknown command. Use --help")?,
+        let message = args
+            .first()
+            .map(|word| {
+                Message::parse(word, args.get(1).map(String::as_str))
+                    .context("Unknown command. Use --help")
+            })
+            .transpose()?;
+        // A second bare launch reopens the player. A first bare launch stays
+        // in the menu bar, while an explicit cold `show` opens it.
+        let forwarded = message.as_ref().unwrap_or(&Message::Show);
+        let runtime = Paths::runtime_dir()?;
+        let notify = || match single_instance::notify(&runtime, forwarded) {
+            Ok(false) => None,
+            Ok(true) => Some(json!({"exit":0})),
+            Err(error) => Some(
+                json!({"exit":1,"message":format!("YTfast could not confirm delivery: {error}")}),
+            ),
         };
-        if single_instance::notify(&paths.runtime, &message) {
-            return Ok(json!({"exit":0}));
+        if let Some(result) = notify() {
+            return Ok(result);
         }
-        let Some(lock) = crate::platform::instance_lock(&paths.runtime)? else {
+        let Some(lock) = crate::platform::instance_lock(&runtime)? else {
             // A first launch may be between acquiring the lock and binding its socket.
             for _ in 0..20 {
                 std::thread::sleep(Duration::from_millis(50));
-                if single_instance::notify(&paths.runtime, &message) {
-                    return Ok(json!({"exit":0}));
+                if let Some(result) = notify() {
+                    return Ok(result);
                 }
             }
-            bail!("YTfast is already starting. Try again shortly");
+            return Ok(
+                json!({"exit":1,"message":"YTfast is starting but has not accepted the command. Try again shortly."}),
+            );
         };
-        if !matches!(message, Message::Show | Message::Open(_)) {
+        if !matches!(forwarded, Message::Show | Message::Open(_)) {
             return Ok(json!({"exit":1,"message":"YTfast isn't running"}));
         }
+        let (sender, messages) = std::sync::mpsc::channel();
+        let show = message == Some(Message::Show);
+        // UI-only startup intent need not wait for disk-backed player state.
+        if let Some(open @ Message::Open(_)) = message {
+            sender.send(open)?;
+        }
+        single_instance::listen(&runtime, move |message| {
+            if sender.send(message).is_ok() {
+                wake();
+            }
+        })?;
+        let instance = Instance {
+            #[cfg(target_os = "macos")]
+            session: crate::platform::SessionFiles(runtime.clone()),
+            runtime,
+            _lock: lock,
+        };
+        *BRIDGE
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Bridge unavailable"))? = Some(Bridge::Starting {
+            instance,
+            messages,
+            wake,
+        });
+        Ok(json!({"ready":true, "show":show}))
+    })
+}
+
+/// Initialize disk-backed state on the serial bridge queue.
+#[unsafe(no_mangle)]
+pub extern "C" fn ytfast_start() -> *mut c_char {
+    ffi_result(|| {
+        let mut slot = BRIDGE
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Bridge unavailable"))?;
+        let Some(Bridge::Starting {
+            instance,
+            messages,
+            wake,
+        }) = slot.take_if(|entry| matches!(entry, Bridge::Starting { .. }))
+        else {
+            bail!("YTfast has not claimed startup");
+        };
         #[cfg(target_os = "macos")]
-        crate::platform::SessionFiles(paths.runtime.clone()).clear();
+        instance.session.clear();
+        let paths = Paths::with_runtime(instance.runtime.clone())?;
         fastframe_log::Logging::new("ytfast", env!("CARGO_PKG_VERSION"))
             .filter("ytfast=info,warn")
             .file(paths.cache.join("ytfast.log"))
             .init()
             .map_err(|e| anyhow::anyhow!("Logging: {e}"))?;
-        let backend = Backend::start(paths.clone(), move || wake())?;
-        let (sender, messages) = std::sync::mpsc::channel();
-        let tx = sender.clone();
-        single_instance::listen(&paths.runtime, move |message| {
-            let _ = tx.send(message);
-            wake();
-        })?;
-        if matches!(message, Message::Open(_)) {
-            let _ = sender.send(message);
-        }
-        CORE.with(|slot| {
-            *slot.borrow_mut() = Some(Core {
-                backend,
-                messages,
-                _lock: lock,
-                paths,
-                account: Account::Checking,
-                profiles: vec![],
-                profile: None,
-                pages: HashMap::new(),
-                seq: 0,
-                catalog_dirty: true,
-                catalog_key: None,
-                notice: None,
-                error: None,
-                playback_failure: None,
-                pending_add: None,
-                show: false,
-                quit: false,
-            })
-        });
+        let backend = Backend::start(paths, move || wake())?;
+        *slot = Some(Bridge::Ready(Box::new(Core {
+            backend,
+            messages,
+            _instance: instance,
+            account: Account::Checking,
+            profiles: vec![],
+            profile: None,
+            pages: HashMap::new(),
+            seq: 0,
+            visible: VisiblePage::select(None),
+            notice: None,
+            error: None,
+            playback_failure: None,
+            pending_add: None,
+            show: false,
+            quit: false,
+        })));
         Ok(json!({"ready":true}))
     })
 }
 
-/// Run a menu command on the main thread, then return the current snapshot.
+/// Run a menu command on the serial bridge queue and return the current snapshot.
 /// # Safety
 /// `text` must point to a valid NUL-terminated UTF-8 string, at most 64 KiB.
 #[unsafe(no_mangle)]
@@ -872,21 +969,23 @@ pub unsafe extern "C" fn ytfast_call(text: *const c_char) -> *mut c_char {
             bail!("Command is too long");
         }
         let request: Request = serde_json::from_str(text)?;
-        CORE.with(|slot| {
-            let mut slot = slot.borrow_mut();
-            let core = slot.as_mut().context("YTfast is not running")?;
-            core.poll();
-            if let Err(error) = core.request(request) {
-                core.error = Some(format!("{error:#}"));
-            }
-            core.snapshot()
-        })
+        let mut slot = BRIDGE
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Bridge unavailable"))?;
+        let Some(Bridge::Ready(core)) = slot.as_mut() else {
+            bail!("YTfast is not running")
+        };
+        core.poll();
+        if let Err(error) = core.request(request) {
+            core.error = Some(format!("{error:#}"));
+        }
+        core.snapshot()
     })
 }
 
 /// Release only a string returned by this bridge, exactly once.
 /// # Safety
-/// `text` must be null or an unfreed pointer returned by ytfast_start/ytfast_call.
+/// `text` must be null or an unfreed pointer returned by this bridge.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ytfast_free(text: *mut c_char) {
     if !text.is_null() {
@@ -895,19 +994,14 @@ pub unsafe extern "C" fn ytfast_free(text: *mut c_char) {
     }
 }
 
-/// Stop workers before clearing session exports. No callbacks run after return.
+/// Stop workers before clearing session exports and releasing the instance lock.
 #[unsafe(no_mangle)]
 pub extern "C" fn ytfast_stop() {
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        CORE.with(|slot| {
-            if let Some(core) = slot.borrow_mut().take() {
-                drop(core.backend);
-                #[cfg(target_os = "macos")]
-                crate::platform::SessionFiles(core.paths.runtime.clone()).clear();
-                let _ = std::fs::remove_file(core.paths.runtime.join("ytfast.sock"));
-                drop(core._lock);
-            }
-        })
+        if let Ok(mut slot) = BRIDGE.lock() {
+            // Core drops its backend before Instance clears files and releases the lock.
+            drop(slot.take());
+        }
     }));
 }
 

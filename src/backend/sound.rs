@@ -397,12 +397,7 @@ impl super::Worker {
         self.sleep_stamp.fetch_add(1, Ordering::SeqCst);
         self.state.sleep = None;
         self.finish_blend().await;
-        self.play_requested = false;
-        if self.starting || self.waiting_for_network {
-            self.pause_pending_start().await;
-        } else if let (Some(mpv), false) = (&self.mpv, self.idle) {
-            let _ = mpv.set("pause", json!(true)).await;
-        }
+        self.set_playing(false).await;
         self.restore_fade().await;
         self.emit(true);
         log::info!("sleep timer: paused");
@@ -417,6 +412,8 @@ impl super::Worker {
         self.restore_fade().await;
         self.apply_loop().await;
         self.starting = false;
+        self.pause_reply = None;
+        self.seek_reply = None;
         self.play_requested = false;
         self.buffering = false;
         self.seeking = false;

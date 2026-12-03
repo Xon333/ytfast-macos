@@ -62,6 +62,344 @@ async fn stream_error(worker: &mut Worker) {
         .await;
 }
 
+async fn control(worker: &mut Worker, action: Transport, video: Option<&str>) {
+    worker
+        .command(Command::Transport {
+            action,
+            video: video.map(str::to_owned),
+        })
+        .await;
+}
+
+async fn confirm_pause(worker: &mut Worker) {
+    let reply = ControlReply::finish(&mut worker.pause_reply).await;
+    worker.confirmed(reply);
+}
+
+async fn confirm_seek(worker: &mut Worker) {
+    let reply = ControlReply::finish(&mut worker.seek_reply).await;
+    worker.confirmed(reply);
+}
+
+#[tokio::test]
+async fn a_missing_audio_reply_does_not_hold_the_next_control() {
+    let (mut worker, _dir, _) = playing().await;
+    let (mpv, mut received) = Mpv::test_ipc_with(|_| serde_json::Value::Null);
+    worker.mpv = Some(mpv);
+    tokio::time::timeout(Duration::from_secs(1), async {
+        control(&mut worker, Transport::Pause, None).await;
+        control(&mut worker, Transport::Seek(10.0), None).await;
+        control(&mut worker, Transport::Play, None).await;
+        assert_eq!(
+            received.recv().await.unwrap(),
+            json!(["set_property", "pause", true])
+        );
+        assert_eq!(
+            received.recv().await.unwrap(),
+            json!(["seek", 10.0, "absolute"])
+        );
+        assert_eq!(
+            received.recv().await.unwrap(),
+            json!(["set_property", "pause", false])
+        );
+        assert!(worker.state.playing);
+    })
+    .await
+    .expect("all three writes precede an acknowledgment");
+}
+
+#[tokio::test]
+async fn duplicate_and_delayed_media_controls_preserve_the_last_intent() {
+    let (mut worker, _dir, mut commands) = playing().await;
+    property(&mut worker, "paused-for-cache", json!(true)).await;
+    control(&mut worker, Transport::Play, None).await;
+    assert!(
+        commands.try_recv().is_err(),
+        "Play must not cancel buffering"
+    );
+    property(&mut worker, "paused-for-cache", json!(false)).await;
+
+    for (action, paused) in [(Transport::Pause, true), (Transport::Play, false)] {
+        control(&mut worker, action, None).await;
+        let duplicate = if paused {
+            Transport::Pause
+        } else {
+            Transport::Play
+        };
+        control(&mut worker, duplicate, None).await;
+        confirm_pause(&mut worker).await;
+        assert_eq!(
+            commands.try_recv().unwrap(),
+            json!(["set_property", "pause", paused])
+        );
+        assert!(
+            commands.try_recv().is_err(),
+            "only one pause mutation per change"
+        );
+        property(&mut worker, "pause", json!(!paused)).await;
+        confirm_pause(&mut worker).await;
+        assert_eq!(
+            commands.try_recv().unwrap(),
+            json!(["get_property", "pause"])
+        );
+        assert_eq!(
+            worker.state.playing, !paused,
+            "old observer must not reverse the UI"
+        );
+    }
+
+    for action in [Transport::Pause, Transport::Seek(140.0)] {
+        control(&mut worker, action, Some("old-track")).await;
+    }
+    assert!(
+        commands.try_recv().is_err(),
+        "a row or slider cannot control its successor"
+    );
+}
+
+#[tokio::test]
+async fn explicit_play_supersedes_a_pending_pause_observation() {
+    let (mut worker, _dir, _) = playing().await;
+    let (mpv, mut commands) = Mpv::test_ipc_with(|command| {
+        if command[0] == "get_property" {
+            serde_json::Value::Null
+        } else {
+            json!({"error":"success"})
+        }
+    });
+    worker.mpv = Some(mpv);
+    property(&mut worker, "pause", json!(true)).await;
+    assert!(
+        worker.pending_pause().is_some(),
+        "confirm the unexpected observation"
+    );
+    tokio::select! {
+        _ = ControlReply::finish(&mut worker.pause_reply) => panic!("readback must await its reply"),
+        read = commands.recv() => assert_eq!(read.unwrap(), json!(["get_property", "pause"])),
+    }
+    control(&mut worker, Transport::Play, None).await;
+    assert_eq!(
+        commands.recv().await.unwrap(),
+        json!(["set_property", "pause", false])
+    );
+    confirm_pause(&mut worker).await;
+    assert!(worker.state.playing && worker.play_requested);
+}
+
+#[tokio::test]
+async fn explicit_pause_cancels_the_first_selection_only_once() {
+    let (mut worker, _dir) = worker();
+    worker.pending_selection = Some(Selection {
+        target: Target::Watch {
+            video_id: Some(TRACK.into()),
+            playlist_id: None,
+            params: None,
+        },
+        source: None,
+        collection: false,
+    });
+    worker.starting = true;
+    worker.update_transport();
+    let queue = tokio::spawn(std::future::pending::<()>());
+    worker.queue_request = Some(queue.abort_handle());
+    let initial = worker.epoch;
+    control(&mut worker, Transport::Play, None).await;
+    control(&mut worker, Transport::Pause, Some("replaced")).await;
+    assert_eq!(worker.epoch, initial);
+    control(&mut worker, Transport::Pause, Some(TRACK)).await;
+    assert!(queue.await.unwrap_err().is_cancelled());
+    assert!(!worker.state.loading && worker.state.pending_selection);
+    assert!(
+        worker.current().is_none(),
+        "Play remains available without a queue"
+    );
+    let cancelled = worker.epoch;
+    control(&mut worker, Transport::Pause, None).await;
+    assert_eq!(worker.epoch, cancelled);
+    assert!(worker.queue_request.is_none());
+}
+
+#[tokio::test]
+async fn failed_pause_uses_mpv_state_and_keeps_retry_available() {
+    for actual_pause in [Some(false), Some(true), None] {
+        let (mut worker, _dir, _) = playing().await;
+        let (mpv, mut commands) = Mpv::test_ipc_with(move |command| {
+            if command[0] == "get_property" {
+                json!({"error":"success", "data":actual_pause})
+            } else {
+                json!({"error":"command error"})
+            }
+        });
+        worker.mpv = Some(mpv);
+        let (tx, events) = std::sync::mpsc::channel();
+        worker.sink.tx = tx;
+        control(&mut worker, Transport::Pause, None).await;
+        confirm_pause(&mut worker).await;
+        let paused = actual_pause.unwrap_or(false);
+        assert_eq!(worker.state.playing, !paused);
+        assert_eq!(worker.play_requested, actual_pause == Some(false));
+        assert_eq!(
+            events
+                .try_iter()
+                .any(|e| matches!(e, Event::Error(message) if message.contains("pause"))),
+            actual_pause != Some(true)
+        );
+        assert_eq!(
+            commands.try_recv().unwrap(),
+            json!(["set_property", "pause", true])
+        );
+        assert_eq!(
+            commands.try_recv().unwrap(),
+            json!(["get_property", "pause"])
+        );
+        let (mpv, mut retry) = Mpv::test_ipc(ENTRY);
+        worker.mpv = Some(mpv);
+        let action = if paused {
+            Transport::Play
+        } else {
+            Transport::Pause
+        };
+        control(&mut worker, action, None).await;
+        assert_eq!(
+            retry.recv().await.unwrap(),
+            json!(["set_property", "pause", !paused])
+        );
+    }
+}
+
+#[tokio::test]
+async fn disconnected_controls_keep_the_last_intent_in_both_exit_orders() {
+    for wanted in [false, true] {
+        for exited_first in [false, true] {
+            let (mut worker, _dir, _) = playing().await;
+            if wanted {
+                control(&mut worker, Transport::Pause, None).await;
+                confirm_pause(&mut worker).await;
+            }
+            worker.mpv.as_ref().unwrap().disconnect_for_test().await;
+            control(
+                &mut worker,
+                if wanted {
+                    Transport::Play
+                } else {
+                    Transport::Pause
+                },
+                None,
+            )
+            .await;
+            if exited_first {
+                worker.mpv_event(MpvEvent::Died).await;
+            }
+            confirm_pause(&mut worker).await;
+            if !exited_first {
+                worker.mpv_event(MpvEvent::Died).await;
+            }
+            assert_eq!(worker.play_requested, wanted);
+            assert_eq!(worker.resolving.is_some(), wanted);
+            worker.cancel_resolution();
+        }
+    }
+}
+
+#[tokio::test]
+async fn account_check_keeps_the_loaded_entries_failed_pause_and_retry() {
+    let (mut worker, _dir, _) = playing().await;
+    let (mpv, mut commands) = Mpv::test_ipc_with(|command| {
+        if command[0] == "set_property" {
+            return json!({"error":"command error"});
+        }
+        let data = match command[1].as_str() {
+            Some("playlist/0/id") => json!(ENTRY),
+            Some("pause") => json!(false),
+            _ => serde_json::Value::Null,
+        };
+        json!({"error":"success", "data":data})
+    });
+    worker.mpv = Some(mpv);
+    control(&mut worker, Transport::Pause, None).await;
+    worker.begin_account_check().await;
+    assert_eq!(worker.current_entry, Some(ENTRY));
+    confirm_pause(&mut worker).await;
+    assert!(worker.state.playing);
+    control(&mut worker, Transport::Pause, None).await;
+    confirm_pause(&mut worker).await;
+    let mut attempts = 0;
+    while let Ok(command) = commands.try_recv() {
+        if command == json!(["set_property", "pause", true]) {
+            attempts += 1;
+        }
+    }
+    assert_eq!(attempts, 2);
+}
+
+#[tokio::test]
+async fn rejected_initial_unpause_parks_the_track_for_retry() {
+    let (mut worker, _dir) = worker();
+    worker.set_queue(vec![track(TRACK)], 0);
+    worker.starting = true;
+    worker.play_requested = true;
+    let (mpv, _) = Mpv::test_ipc_with(|command| match command[0].as_str() {
+        Some("loadfile") => json!({"error":"success", "data":{"playlist_entry_id":ENTRY}}),
+        Some("set_property") => json!({"error":"command error"}),
+        Some("get_property") => json!({"error":"success", "data":true}),
+        _ => json!({"error":"success"}),
+    });
+    worker.mpv = Some(mpv.clone());
+    let (tx, events) = std::sync::mpsc::channel();
+    worker.sink.tx = tx;
+    resolved(&mut worker, mpv).await;
+    assert!(!worker.state.loading && !worker.state.playing && !worker.play_requested);
+    assert_eq!(worker.current().unwrap().video_id, TRACK);
+    assert!(
+        events
+            .try_iter()
+            .any(|e| matches!(e, Event::Error(message) if message.contains("start playback")))
+    );
+}
+
+#[tokio::test]
+async fn failed_seek_publishes_the_current_files_confirmed_position() {
+    for (read_entry, observed, expected) in [
+        (ENTRY, None, 83.5),
+        (ENTRY + 1, None, OFFSET),
+        (ENTRY, Some(93.0), 93.0),
+    ] {
+        let (mut worker, _dir, _) = playing().await;
+        let (mpv, _) = Mpv::test_ipc_with(move |command| {
+            if command[0] == "seek" {
+                return json!({"error":"command error"});
+            }
+            let data = match command[1].as_str().unwrap() {
+                "playlist/0/id" => json!(read_entry),
+                "playlist/0/playing" => json!(true),
+                "time-pos" => json!(83.5),
+                name => panic!("unexpected property {name}"),
+            };
+            json!({"error":"success", "data":data})
+        });
+        worker.mpv = Some(mpv);
+        let (tx, events) = std::sync::mpsc::channel();
+        worker.sink.tx = tx;
+        control(&mut worker, Transport::Seek(140.0), Some(TRACK)).await;
+        if let Some(position) = observed {
+            property(&mut worker, "time-pos", json!(position)).await;
+        }
+        confirm_seek(&mut worker).await;
+        assert_eq!(worker.state.position, expected);
+        let events: Vec<_> = events.try_iter().collect();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Playback(pb) if pb.position == expected))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Error(message) if message.contains("seek")))
+        );
+    }
+}
+
 // Deliver a deterministic completion at the worker boundary. No resolver or
 // audio process is needed to exercise the production loadfile command.
 async fn resolved(worker: &mut Worker, player: Arc<Mpv>) {
@@ -289,6 +627,7 @@ async fn rejected_seek_keeps_the_confirmed_position_for_recovery() {
     let (tx, events) = std::sync::mpsc::channel();
     worker.sink.tx = tx;
     worker.command(Command::Seek(140.0)).await;
+    confirm_seek(&mut worker).await;
     assert!(
         events
             .try_iter()
