@@ -94,6 +94,40 @@ fn assert_load(commands: &mut Commands, offset: Option<f64>) {
     assert_eq!(start, expected.as_deref());
 }
 
+#[cfg(feature = "menubar")]
+#[tokio::test]
+async fn closed_popover_limits_only_ordinary_position_updates() {
+    let (mut worker, _dir) = worker();
+    worker.current_entry = Some(ENTRY);
+    worker.reported = true;
+    worker.state.position = 4.0;
+    worker.emit(true);
+    worker.command(Command::NativePopoverVisible(false)).await;
+
+    worker.last_emit = Instant::now() - Duration::from_millis(500);
+    property(&mut worker, "time-pos", json!(4.5)).await;
+    assert_eq!(worker.state.position, 4.5);
+    assert_eq!(worker.sink.now.borrow().playback.position, 4.0);
+
+    worker.command(Command::NativePopoverVisible(true)).await;
+    assert_eq!(worker.sink.now.borrow().playback.position, 4.5);
+    worker.last_emit = Instant::now() - Duration::from_millis(500);
+    property(&mut worker, "time-pos", json!(5.0)).await;
+    assert_eq!(worker.sink.now.borrow().playback.position, 5.0);
+
+    worker.command(Command::NativePopoverVisible(false)).await;
+    property(&mut worker, "time-pos", json!(40.0)).await;
+    assert_eq!(worker.sink.now.borrow().playback.position, 40.0);
+    worker.last_emit = Instant::now() - Duration::from_secs(1);
+    property(&mut worker, "time-pos", json!(40.2)).await;
+    assert_eq!(worker.sink.now.borrow().playback.position, 40.2);
+
+    property(&mut worker, "time-pos", json!(40.3)).await;
+    assert_eq!(worker.sink.now.borrow().playback.position, 40.2);
+    property(&mut worker, "pause", json!(true)).await;
+    assert_eq!(worker.sink.now.borrow().playback.position, 40.3);
+}
+
 #[tokio::test]
 async fn fresh_stream_and_reconnection_resume_the_same_recording() {
     let (mut worker, _dir, mut commands) = playing().await;

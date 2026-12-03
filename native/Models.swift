@@ -37,7 +37,7 @@ enum PlaybackAction {
     }
 }
 
-struct State: Codable {
+struct State: Codable, Equatable {
     var track: Song?; var playing = false; var loading = false
     var playback_phase: String?; var playback_error: String?; var setup_error: SetupError?
     var position = 0.0; var duration = 0.0; var volume = 70.0; var shuffle = false; var normalize = true
