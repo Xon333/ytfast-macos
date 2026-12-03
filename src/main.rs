@@ -42,14 +42,14 @@ fn main() -> anyhow::Result<()> {
         return Err(anyhow!("Not a YouTube Music or YouTube link"));
     }
     let paths = ytfast::paths::Paths::new()?;
-    if single_instance::notify(&paths.runtime, &message) {
+    if single_instance::notify(&paths.runtime, &message)? {
         return Ok(());
     }
     let Some(_instance) = ytfast::platform::instance_lock(&paths.runtime)? else {
         // A concurrent first launch can own the lock before its socket exists.
         for _ in 0..50 {
             std::thread::sleep(Duration::from_millis(100));
-            if single_instance::notify(&paths.runtime, &message) {
+            if single_instance::notify(&paths.runtime, &message)? {
                 return Ok(());
             }
         }

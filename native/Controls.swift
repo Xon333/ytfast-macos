@@ -144,6 +144,8 @@ final class ValueSlider: NSSlider {
     private(set) var editing = false
     var beganEditing: (() -> Void)?
     var endedEditing: (() -> Void)?
+    private var pendingValue: Double?
+    private var confirmationTimer: Timer?
     init(value: Double, maximum: Double) {
         super.init(frame: .zero)
         minValue = 0; maxValue = maximum; doubleValue = value
@@ -152,8 +154,33 @@ final class ValueSlider: NSSlider {
         heightAnchor.constraint(equalToConstant: 20).isActive = true
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-    func beginEditing() { editing = true; beganEditing?() }
-    func endEditing() { endedEditing?(); editing = false }
+    // The bridge can return an older snapshot after mouse-up. Keep the final
+    // value until the player reports it, or restore its latest reading if it
+    // never arrives (for example after an imprecise seek).
+    func expect(_ value: Double, reconcile: @escaping () -> Void) {
+        cancelConfirmation()
+        pendingValue = value
+        let timer = Timer(timeInterval: 1, repeats: false) { [weak self] _ in
+            self?.cancelConfirmation()
+            reconcile()
+        }
+        confirmationTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+    func accepts(_ value: Double, tolerance: Double = 0) -> Bool {
+        guard !editing else { return false }
+        guard let pendingValue else { return true }
+        guard abs(pendingValue - value) <= tolerance else { return false }
+        cancelConfirmation()
+        return true
+    }
+    func cancelConfirmation() {
+        pendingValue = nil
+        confirmationTimer?.invalidate(); confirmationTimer = nil
+    }
+    deinit { confirmationTimer?.invalidate() }
+    func beginEditing() { cancelConfirmation(); editing = true; beganEditing?() }
+    func endEditing() { editing = false; endedEditing?() }
     override func mouseDown(with event: NSEvent) {
         guard isEnabled else { return }
         beginEditing()

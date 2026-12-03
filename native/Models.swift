@@ -45,6 +45,8 @@ struct State: Codable, Equatable {
     var account = "Connecting…"; var profiles: [Profile] = []; var profile: String?
     var pages: [Page]?; var notice: String?; var error: String?
     var adding = false; var show = false; var quit = false
+    var pending_selection: Bool?
+    var canPlay: Bool { track != nil || loading || pending_selection == true }
 
     var playbackDisplay: (status: String, action: PlaybackAction) {
         if loading {
@@ -59,30 +61,61 @@ struct State: Codable, Equatable {
         if setup_error != nil { return ("Setup needed", .play) }
         if playback_error != nil { return ("Playback stopped", .play) }
         if playing { return ("Playing", .pause) }
-        return (track == nil ? "" : "Paused", .play)
+        return (canPlay ? "Paused" : "", .play)
     }
 }
 
-protocol PlayerAPI { func send(_ action: [String: Any]) -> State? }
+protocol PlayerAPI {
+    func send(_ action: [String: Any], completion: @escaping (State?) -> Void)
+    func stop()
+}
 
 func consume(_ pointer: UnsafeMutablePointer<CChar>?) -> Data {
     guard let pointer else { return Data() }
-    defer { ytfast_free(pointer) }
-    return Data(bytes: pointer, count: strlen(pointer))
+    return Data(bytesNoCopy: pointer, count: strlen(pointer), deallocator: .custom { bytes, _ in
+        ytfast_free(bytes.assumingMemoryBound(to: CChar.self))
+    })
 }
 
 final class CoreAPI: PlayerAPI {
+    private let queue = DispatchQueue(label: "ytfast.native-bridge", qos: .userInitiated)
     private let decoder = JSONDecoder()
-    func send(_ action: [String: Any]) -> State? {
+    private let call: (String) -> Data
+
+    init(call: @escaping (String) -> Data = { text in text.withCString { consume(ytfast_call($0)) } }) {
+        self.call = call
+    }
+
+    func start(onFailure: @escaping (String) -> Void) {
+        queue.async {
+            let data = consume(ytfast_start())
+            let result = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            guard result?["ready"] as? Bool != true else { return }
+            let message = result?["fatal"] as? String ?? "Could not initialize the player"
+            onMainRunLoop { onFailure(message) }
+        }
+    }
+
+    func send(_ action: [String: Any], completion: @escaping (State?) -> Void) {
+        queue.async {
+            let next = self.exchange(action)
+            // AppKit may be in an event-tracking run loop during a drag.
+            onMainRunLoop { completion(next) }
+        }
+    }
+
+    private func exchange(_ action: [String: Any]) -> State? {
         guard let bytes = try? JSONSerialization.data(withJSONObject: action),
               let text = String(data: bytes, encoding: .utf8) else { return nil }
-        let response = text.withCString { consume(ytfast_call($0)) }
+        let response = call(text)
         if let state = try? decoder.decode(State.self, from: response) { return state }
         if let error = (try? JSONSerialization.jsonObject(with: response)) as? [String: Any] {
             fputs("YTfast: \(error["fatal"] as? String ?? "Invalid bridge response")\n", stderr)
         }
         return nil
     }
+
+    func stop() { queue.sync { ytfast_stop() } }
 }
 
 func encodeTarget(_ kind: String, _ values: [String: Any]) -> String {

@@ -134,12 +134,13 @@ fn account_snapshot_is_visible_while_network_refresh_is_pending() {
 fn snapshot_fixture(pages: Option<Vec<&MenuPage>>) -> MenuSnapshot<'_> {
     MenuSnapshot {
         track: Some(MenuTrack {
-            id: "abcdefghijk",
-            title: "Night \"Live\"\n夜\0",
+            id: "abcdefghijk".into(),
+            title: "Night \"Live\"\n夜\0".into(),
             artist: "Fixture artist".into(),
         }),
         playing: true,
         loading: false,
+        pending_selection: false,
         playback_phase: None,
         position: 12.5,
         duration: 180.0,
@@ -193,7 +194,7 @@ fn borrowed_snapshot_preserves_native_wire_contract() {
     let actual: Value = serde_json::from_slice(response.as_bytes()).unwrap();
     let expected = json!({
         "track": {"id": "abcdefghijk", "title": "Night \"Live\"\n夜\0", "artist": "Fixture artist"},
-        "playing": true, "loading": false, "position": 12.5, "duration": 180.0,
+        "playing": true, "loading": false, "pending_selection": false, "position": 12.5, "duration": 180.0,
         "volume": 70.0, "shuffle": true, "format": "Opus 256 kbps", "source": "Fixture playlist", "normalize": true,
         "signed_in": true, "account_checking": false, "account_unverified": false,
         "account": "Fixture · Chrome", "profile": "fixture/default",
@@ -252,7 +253,7 @@ fn owned_snapshot(snapshot: &MenuSnapshot<'_>) -> String {
             .collect::<Vec<_>>()
     });
     json!({
-        "track": snapshot.track, "playing": snapshot.playing, "loading": snapshot.loading,
+        "track": snapshot.track, "playing": snapshot.playing, "loading": snapshot.loading, "pending_selection": snapshot.pending_selection,
         "position": snapshot.position, "duration": snapshot.duration, "volume": snapshot.volume,
         "shuffle": snapshot.shuffle, "format": snapshot.format, "source": snapshot.source, "normalize": snapshot.normalize,
         "signed_in": snapshot.signed_in, "account_checking": snapshot.account_checking,
@@ -333,10 +334,30 @@ fn collapsed_catalogue_sends_no_rows_and_browse_sends_only_its_page() {
             (entry.page.key.clone(), entry)
         })
         .collect();
-    assert!(visible_pages(&pages, None).is_empty());
-    assert!(visible_pages(&pages, Some("unknown")).is_empty());
+    let mut view = VisiblePage::select(None);
+    assert!(view.take(&pages).unwrap().is_empty());
+    view = VisiblePage::select(Some("unknown".into()));
+    assert!(view.take(&pages).unwrap().is_empty());
     let key = Target::browse("fixture-3").key();
-    let visible = visible_pages(&pages, Some(&key));
+    view.open(key.clone());
+    let visible = view.take(&pages).unwrap();
+    view.open(key.clone());
+    assert!(
+        view.take(&pages).is_none(),
+        "a repeated browse must reuse the visible page"
+    );
+    view.changed(&Target::browse("fixture-2").key());
+    assert!(
+        view.take(&pages).is_none(),
+        "late background results must not resend visible rows"
+    );
+    view.changed(&key);
+    view.changed("other-search");
+    assert_eq!(
+        view.take(&pages).unwrap().len(),
+        1,
+        "preserve a pending visible update"
+    );
     assert_eq!(visible.len(), 1);
     assert_eq!(visible[0].key, key);
     assert_eq!(visible[0].rows.len(), MAX_ROWS);
@@ -353,4 +374,67 @@ fn collapsed_catalogue_sends_no_rows_and_browse_sends_only_its_page() {
             ..
         }
     ));
+}
+
+#[test]
+fn oversized_library_and_search_pages_only_allocate_rows_for_the_display_limit() {
+    fn shelf(count: usize) -> crate::model::Shelf {
+        crate::model::Shelf {
+            title: String::new(),
+            strapline: None,
+            style: crate::model::ShelfStyle::List,
+            more: None,
+            continuation: Some("next".into()),
+            items: (0..count)
+                .map(|index| Item {
+                    title: index.to_string(),
+                    kind: crate::model::ItemKind::Playlist,
+                    subtitle: vec![],
+                    thumbnail: None,
+                    target: Some(Target::browse(format!("VL{index}"))),
+                    play: None,
+                    track: None,
+                    index: None,
+                    stripe: None,
+                    editable: None,
+                })
+                .collect(),
+        }
+    }
+
+    let mut entry = PageEntry::new(Target::browse("library"), 1);
+    entry.replace(
+        Page {
+            shelves: vec![shelf(8 * MAX_ROWS)],
+            ..Page::default()
+        },
+        false,
+    );
+    assert_eq!(entry.page.rows.len(), MAX_ROWS);
+    assert_eq!(
+        entry.page.rows[MAX_ROWS - 1].title,
+        (MAX_ROWS - 1).to_string()
+    );
+    assert!(entry.page.rows.capacity() < 2 * MAX_ROWS);
+    assert!(!entry.page.more);
+
+    entry.replace(
+        Page {
+            shelves: vec![shelf(MAX_ROWS - 1)],
+            ..Page::default()
+        },
+        false,
+    );
+    entry.pending = Some("next".into());
+    assert!(entry.accept_more(
+        "next",
+        More::Shelves {
+            shelves: vec![shelf(8 * MAX_ROWS)],
+            next: Some("unused".into()),
+        }
+    ));
+    assert_eq!(entry.page.rows.len(), MAX_ROWS);
+    assert_eq!(entry.page.rows[MAX_ROWS - 1].title, "0");
+    assert!(entry.page.rows.capacity() < 2 * MAX_ROWS);
+    assert!(!entry.page.more);
 }

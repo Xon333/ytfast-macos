@@ -314,6 +314,8 @@ pub struct Playback {
     pub playing: bool,
     /// Resolving or buffering.
     pub loading: bool,
+    /// A selected target can be resumed before its queue has arrived.
+    pub pending_selection: bool,
     pub phase: Option<PlaybackPhase>,
     pub position: f64,
     pub duration: f64,

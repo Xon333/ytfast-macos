@@ -431,12 +431,16 @@ impl Resolver {
     }
 
     pub fn forget(&self, video_id: &str) {
-        self.cache
+        let removed = self
+            .cache
             .lock()
             .expect("cache lock")
             .streams
-            .remove(video_id);
-        self.save();
+            .remove(video_id)
+            .is_some();
+        if removed {
+            self.save();
+        }
     }
 
     /// E2E: forgets `video_id`'s stream; true if nothing is resolving it or
@@ -649,6 +653,7 @@ impl Resolver {
                     started.elapsed().as_secs_f64()
                 ),
             }
+            let resolved = result.is_ok();
             {
                 let cookies = this.cookies.lock().expect("cookie lock");
                 if cookies.generation != session.generation {
@@ -665,8 +670,10 @@ impl Resolver {
             }
             drop(permit);
             // Disk persistence does not sit between a resolved URL and playback.
-            let saving = this.clone();
-            tokio::task::spawn_blocking(move || saving.save());
+            if resolved {
+                let saving = this.clone();
+                tokio::task::spawn_blocking(move || saving.save());
+            }
             if speculative {
                 this.pump();
             }
@@ -1073,6 +1080,24 @@ mod tests {
             assert_eq!(selected.fixed_timeline(), Some(true));
             assert!(selected.description().contains("kbps"));
         }
+    }
+
+    #[test]
+    fn failed_lookups_and_cache_misses_do_not_rewrite_the_stream_cache() {
+        let dir = Scratch::new();
+        let resolver = Arc::new(Resolver::new(dir.0.clone()));
+        resolver.forget("missing");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        assert!(runtime.block_on(resolver.resolve("invalid/id")).is_err());
+        drop(runtime);
+        assert!(!dir.0.join("streams.json").exists());
+        resolver.store("saved", &stream(), None);
+        resolver.save();
+        resolver.forget("saved");
+        assert!(Resolver::new(dir.0.clone()).cached("saved").is_none());
     }
 
     #[test]

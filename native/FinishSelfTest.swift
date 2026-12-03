@@ -6,6 +6,7 @@ func finishSelfTest() {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     app.finishLaunching()
+    verifyBridgeDispatch()
     let api = TestAPI()
     api.state.signed_in = true; api.state.account_checking = false
     api.state.account = "Fixture"; api.state.profile = "fixture"
@@ -18,6 +19,7 @@ func finishSelfTest() {
     defer { defaults.removePersistentDomain(forName: suite) }
     defaults.set("unknown-preset", forKey: "nativeTheme")
     let controller = MenuApp(api: api, testing: true, defaults: defaults)
+    precondition(!controller.applicationShouldHandleReopen(app, hasVisibleWindows: false))
     controller.setup(); controller.refresh()
     let panel = controller.panel!
     precondition(controller.popover.behavior == .applicationDefined, "status toggle must have one dismissal owner")
@@ -28,9 +30,12 @@ func finishSelfTest() {
     while (controller.status.button?.window?.frame.height ?? 0) <= 0, Date() < deadline {
         RunLoop.current.run(until: Date().addingTimeInterval(0.01))
     }
-    controller.showPopover()
-    precondition(controller.popover.isShown, "native popover did not open")
+    controller.applicationDidUpdate(Notification(name: NSApplication.didUpdateNotification))
+    precondition(controller.popover.isShown, "early reopen must survive until the status anchor is ready")
     precondition(api.last("popover")?["visible"] as? Bool == true, "opening must enable position updates")
+    let shownWindow = controller.panel.view.window
+    precondition(!controller.applicationShouldHandleReopen(app, hasVisibleWindows: true))
+    precondition(controller.popover.isShown && controller.panel.view.window === shownWindow, "reopen must preserve the visible popover")
     let button = controller.status.button!
     let before = api.sent.count
     for _ in 0..<20 {
@@ -185,4 +190,34 @@ private func verifyThemes(_ controller: MenuApp, api: TestAPI, suite: String) {
     let restoredMenu = restored.panel.makeMoreMenu().item(withTitle: "Theme")!.submenu!
     verify(restoredMenu.item(withTitle: ThemePreset.highContrast.title)?.state == .on, "new controller must restore the saved theme")
     NSStatusBar.system.removeStatusItem(restored.status)
+}
+
+/// Block the first bridge call until the event-tracking run loop services a
+/// control and several wakes. Replies use the production queue and JSON codec.
+private func verifyBridgeDispatch() {
+    let release = DispatchSemaphore(value: 0)
+    var calls: [String] = []
+    let api = CoreAPI { json in
+        precondition(!Thread.isMainThread, "catalogue decoding and the Rust bridge must stay off AppKit")
+        let request = try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
+        calls.append(request["op"] as! String)
+        if calls.count == 1 { precondition(release.wait(timeout: .now() + 3) == .success, "UI blocked by bridge") }
+        var state = State()
+        state.position = Double(calls.count)
+        return try! JSONEncoder().encode(state)
+    }
+    let controller = MenuApp(api: api, testing: true)
+    controller.setup(); controller.refresh()
+    onMainRunLoop {
+        controller.refresh(); controller.refresh()
+        controller.send(["op": "transport", "action": "pause"])
+        release.signal()
+    }
+    let deadline = Date().addingTimeInterval(3)
+    while controller.state.position != 3 && Date() < deadline {
+        RunLoop.current.run(mode: .eventTracking, before: Date().addingTimeInterval(0.01))
+    }
+    precondition(controller.state.position == 3, "the final wake must reach the UI during tracking")
+    precondition(calls == ["poll", "transport", "poll"], "commands must stay ordered and pending wakes must coalesce")
+    NSStatusBar.system.removeStatusItem(controller.status)
 }
