@@ -24,6 +24,7 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
     let send: ([String: Any]) -> Void
     var sizeChanged: ((NSSize) -> Void)?
     var closeRequested: (() -> Void)?
+    var themeSelected: ((ThemePreset) -> Void)?
     private(set) var state = State()
     private(set) var pages: [String: Page] = [:]
     private(set) var location = Location.library(0)
@@ -170,20 +171,21 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
 
     override func loadView() {
         let surface = ThemeSurface(frame: NSRect(origin: .zero, size: preferredContentSize))
-        surface.appearance = NSAppearance(named: .darkAqua)
         view = surface
+        let safe = surface.safeAreaLayoutGuide
         content.orientation = .vertical; content.alignment = .leading; content.spacing = 8
         content.detachesHiddenViews = true; content.translatesAutoresizingMaskIntoConstraints = false
         surface.addSubview(content)
         NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: 12),
-            content.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -12),
-            content.topAnchor.constraint(equalTo: surface.topAnchor, constant: 12),
-            content.bottomAnchor.constraint(equalTo: surface.bottomAnchor, constant: -12)
+            safe.widthAnchor.constraint(equalToConstant: Self.width),
+            content.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
+            content.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
+            content.topAnchor.constraint(equalTo: safe.topAnchor, constant: 12),
+            content.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -12)
         ])
         player.orientation = .vertical; player.alignment = .leading; player.spacing = 5
-        player.edgeInsets = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
-        titleLabel.font = .systemFont(ofSize: 14, weight: .semibold)
+        player.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+        titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
         artistLabel.font = .systemFont(ofSize: 12); artistLabel.textColor = .secondaryLabelColor
         sourceLabel.font = .systemFont(ofSize: 10, weight: .medium)
         sourceLabel.textColor = NativeTheme.secondary
@@ -228,7 +230,7 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         volume.widthAnchor.constraint(equalToConstant: 72).isActive = true
         for label in [elapsed, remaining] {
             label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-            label.textColor = .secondaryLabelColor
+            label.textColor = NativeTheme.secondary
             label.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
         elapsed.alignment = .left; remaining.alignment = .right
@@ -241,7 +243,7 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         fixed(utilityRow, 28)
         for child in [heading, timeRow, utilityRow] {
             player.addArrangedSubview(child)
-            child.widthAnchor.constraint(equalTo: player.widthAnchor, constant: -20).isActive = true
+            child.widthAnchor.constraint(equalTo: player.widthAnchor, constant: -24).isActive = true
         }
         add(player); playerHeight = player.heightAnchor.constraint(equalToConstant: 134); playerHeight.isActive = true
         // Reuse the existing native controls as an always-visible launcher.
@@ -252,7 +254,7 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         horizontal(footer, [searchButton, sections, accountButton, overflowButton], spacing: 4)
         fixed(footer, 30); add(footer)
         search.placeholderString = "Search music"
-        search.font = .systemFont(ofSize: 12); search.focusRingType = .none
+        search.font = .systemFont(ofSize: 12); search.focusRingType = .exterior
         search.delegate = self; search.target = self; search.action = #selector(searchNow(_:))
         search.sendsWholeSearchString = true; search.setAccessibilityLabel("Search YouTube Music")
         if #available(macOS 26.0, *) { search.isAutomaticTextCompletionEnabled = false }
@@ -307,7 +309,7 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         table.setAccessibilityLabel("Music")
         scroll.documentView = table; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true
         scroll.drawsBackground = false; scroll.borderType = .noBorder
-        emptyLabel.font = .systemFont(ofSize: 12); emptyLabel.textColor = .secondaryLabelColor
+        emptyLabel.font = .systemFont(ofSize: 12); emptyLabel.textColor = NativeTheme.secondary
         emptyLabel.alignment = .center; emptyLabel.maximumNumberOfLines = 2
         emptyIcon.contentTintColor = .tertiaryLabelColor
         for child in [scroll, emptyIcon, emptyLabel, accountPane] { child.translatesAutoresizingMaskIntoConstraints = false; browser.addSubview(child) }
@@ -354,7 +356,7 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         accountPane.detachesHiddenViews = true
         accountTitle.font = .systemFont(ofSize: 15, weight: .semibold)
         accountTitle.lineBreakMode = .byTruncatingTail
-        accountStatus.font = .systemFont(ofSize: 11); accountStatus.textColor = .secondaryLabelColor
+        accountStatus.font = .systemFont(ofSize: 11); accountStatus.textColor = NativeTheme.secondary
         accountStatus.alignment = .left; accountStatus.maximumNumberOfLines = 2
         accountStatus.preferredMaxLayoutWidth = 248
         fixed(accountStatus, 28)
@@ -398,7 +400,7 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         helpLeft.widthAnchor.constraint(equalTo: helpRight.widthAnchor).isActive = true
         accountPane.addArrangedSubview(help)
         help.widthAnchor.constraint(equalTo: accountPane.widthAnchor, constant: -24).isActive = true
-        accountDetails.font = .systemFont(ofSize: 10); accountDetails.textColor = .secondaryLabelColor
+        accountDetails.font = .systemFont(ofSize: 10); accountDetails.textColor = NativeTheme.secondary
         accountDetails.maximumNumberOfLines = 4; accountDetails.isSelectable = true
         accountPane.addArrangedSubview(accountDetails)
         accountDetails.widthAnchor.constraint(equalTo: accountPane.widthAnchor, constant: -24).isActive = true
@@ -521,7 +523,7 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         playButton.isEnabled = state.track != nil || state.loading
         previousButton.isEnabled = state.track != nil && !state.account_checking
         nextButton.isEnabled = state.track != nil && !state.account_checking
-        shuffleButton.isOn = state.shuffle; shuffleButton.setAccessibilityValue(state.shuffle ? 1 : 0)
+        shuffleButton.isOn = state.shuffle
         // The global mode is available before selecting any collection.
         shuffleButton.isEnabled = state.signed_in && !state.account_checking
         addButton.isEnabled = state.signed_in && state.track != nil && !state.loading && !state.adding
@@ -850,6 +852,7 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         guard rows.indices.contains(index), location.song == nil else { return nil }
         let row = rows[index], menu = NSMenu()
         menu.autoenablesItems = false
+        menu.appearance = view.effectiveAppearance
         var choices: [(String, String)] = []
         if row.play != nil { choices.append((row.video != nil && row.video == state.track?.id ? state.playbackDisplay.action.title : (state.shuffle && row.browse != nil ? "Shuffle" : "Play"), "play")) }
         if row.browse != nil { choices.append(("Open", "open")) }
@@ -983,7 +986,18 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         let normalization = NSMenuItem(title: "Volume normalization", action: #selector(toggleNormalization(_:)), keyEquivalent: "")
         normalization.target = self; normalization.state = state.normalize ? .on : .off
         normalization.toolTip = "Lower unusually loud tracks without adding gain."
-        menu.addItem(normalization); menu.addItem(.separator())
+        menu.addItem(normalization)
+        menu.appearance = view.effectiveAppearance
+        let themes = NSMenu(title: "Theme")
+        themes.appearance = menu.appearance
+        for preset in ThemePreset.allCases {
+            let item = themes.addItem(withTitle: preset.title, action: #selector(selectTheme(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = preset.rawValue
+            item.state = preset == NativeTheme.current ? .on : .off
+        }
+        menu.addItem(withTitle: themes.title, action: nil, keyEquivalent: "").submenu = themes
+        menu.addItem(.separator())
         let quality = NSMenuItem(title: state.format ?? "Audio quality unavailable", action: nil, keyEquivalent: "")
         quality.isEnabled = false; menu.addItem(quality); menu.addItem(.separator())
         for (title, action, key) in [("Open YouTube Music", #selector(openSignIn(_:)), ""), ("Full Disk Access…", #selector(openDiskAccess(_:)), ""), ("Quit YTfast", #selector(quit(_:)), "q")] {
@@ -991,6 +1005,10 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
             let item = NSMenuItem(title: title, action: action, keyEquivalent: key); item.target = self; menu.addItem(item)
         }
         return menu
+    }
+    @objc private func selectTheme(_ sender: NSMenuItem) {
+        guard let value = sender.representedObject as? String, let preset = ThemePreset(rawValue: value) else { return }
+        themeSelected?(preset)
     }
     @objc func toggleNormalization(_ sender: Any?) { send(["op": "normalize", "enabled": !state.normalize]) }
     @objc private func showMore(_ sender: Any?) {
