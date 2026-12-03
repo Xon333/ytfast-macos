@@ -44,6 +44,7 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
     private var noticeWork: DispatchWorkItem?
     private var detailsVisible = false
     private var pendingSong: Song?
+    private var renderedSong: Song?
     private var seekSongID: String?
     private var lastAudibleVolume = 70.0
     private var lastSentVolume: Double?
@@ -427,6 +428,7 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         }
         browserDirty = true
         render()
+        send(["op": "popover", "visible": true])
         resumeBrowsing()
         let initialResponder = view.window?.firstResponder
         onMainRunLoop { [weak self] in
@@ -447,11 +449,13 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         pages.removeAll()
         if !rows.isEmpty { rows.removeAll(); table.reloadData(); reloadCount += 1 }
         view.window?.makeFirstResponder(nil)
-        send(["op": "collapse"])
+        send(["op": "popover", "visible": false])
         if let keyboardMonitor { NSEvent.removeMonitor(keyboardMonitor); self.keyboardMonitor = nil }
         for indicator in [playbackSpinner, pageSpinner, accountSpinner] { indicator.stopAnimation(nil) }
     }
     func apply(_ next: State) {
+        var previous = state
+        previous.position = next.position
         let connected = !state.signed_in && next.signed_in
         let boundary = state.profile != next.profile || (state.signed_in && !next.signed_in)
         let chromeChanged = state.shuffle != next.shuffle || state.account != next.account || state.account_checking != next.account_checking || state.account_unverified != next.account_unverified ||
@@ -495,7 +499,9 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         }
         browserDirty = browserDirty || boundary || chromeChanged || trackChanged || hasAudioChanged
         if visible {
-            render()
+            // Progress updates leave the rest of the AppKit controls alone.
+            if browserDirty || previous != state || renderedSong != displayedSong { render() }
+            else { renderPlaybackValues() }
             if transportChanged || rowAvailabilityChanged { updateVisibleRows() }
         }
 
@@ -504,8 +510,10 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         indicator.isHidden = !active
         if active && visible { indicator.startAnimation(nil) } else { indicator.stopAnimation(nil) }
     }
+    private var displayedSong: Song? { state.loading ? (pendingSong ?? state.track) : state.track }
     private func render() {
-        let song = state.loading ? (pendingSong ?? state.track) : state.track
+        let song = displayedSong
+        renderedSong = song
         setText(titleLabel, song?.title ?? (state.loading ? "Starting playback…" : "YTfast"))
         setText(artistLabel, song?.artist ?? "Choose a song")
         titleLabel.toolTip = song?.title; artistLabel.toolTip = song?.artist
@@ -527,12 +535,25 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         addButton.isEnabled = state.signed_in && state.track != nil && !state.loading && !state.adding
         addButton.setSymbol("plus", state.adding ? "Adding…" : "Add to playlist")
         seek.isEnabled = state.track != nil && state.duration > 0 && !state.loading
-        if !seek.editing { seek.maxValue = max(1, state.duration); seek.doubleValue = state.position }
+        renderPosition()
         if !volume.editing { volume.doubleValue = state.volume }
-        if !seek.editing { renderTimes(state.position) }
         busy(playbackSpinner, state.loading)
         renderVolume(volume.doubleValue)
         if browserDirty || renderedLocation != location.identity { renderBrowser() }
+    }
+    private func renderPlaybackValues() {
+        renderPosition()
+        if !volume.editing && volume.doubleValue != state.volume {
+            volume.doubleValue = state.volume
+            renderVolume(volume.doubleValue)
+        }
+    }
+    private func renderPosition() {
+        guard !seek.editing else { return }
+        let maximum = max(1, state.duration)
+        if seek.maxValue != maximum { seek.maxValue = maximum }
+        if seek.doubleValue != state.position { seek.doubleValue = state.position }
+        renderTimes(state.position)
     }
     private func renderVolume(_ value: Double) {
         muteButton.setSymbol(VolumeSymbol.name(percent: value), value == 0 ? "Unmute" : "Mute")

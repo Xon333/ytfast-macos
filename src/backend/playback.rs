@@ -1398,6 +1398,10 @@ impl super::Worker {
                             return;
                         };
                         let paused_seek = self.paused && position != self.state.position;
+                        // Seek and repeat jumps should reach Now Playing without
+                        // waiting for the closed popover's next position update.
+                        let urgent = self.position_interval > POSITION_UPDATE_INTERVAL
+                            && (position - self.state.position).abs() >= 1.0;
                         self.state.position = position;
                         if self.deck_position().await {
                             // The next song took over on the second deck.
@@ -1408,7 +1412,7 @@ impl super::Worker {
                             self.report_play();
                         }
                         self.song_end_fade().await;
-                        self.emit(paused_seek);
+                        self.emit(paused_seek || urgent);
                         self.save_session(paused_seek);
                     }
                     "duration" => {

@@ -18,6 +18,29 @@ On M1 Pro, the compact fixture measured 360 × 196 points and the four-row expan
 
 The AppKit fixture passed its 53 existing checks, 10 compact checks, 11 playback and keyboard check groups, and 20 popover dismissal cycles. Space activated the focused control, including Shuffle and Connect. Restoring the previous handler reproduced an unwanted playback toggle on Shuffle. The fixture checked the MediaPlayer publisher inside the app. During real speaker playback, an external accessibility check found the selected synthetic title in the Now Playing tile of the macOS Control Center window. [Playback behavior](MACOS.md#playback-path)
 
+## M1 Pro playback performance
+
+The matched runs use worktree packages on an M1 Pro with macOS 27.2.1 and AC power. Both packages play the same generated stereo Opus file through mpv 0.42.0 and the built-in speakers. The probe checks the physical route, playback position and compact popover visibility. The installed app and user account are outside the fixture. [Method, charts and raw data](evidence/perf/README.md)
+
+Baseline stack samples showed the idle main loop waiting. During playback they sampled Swift JSON decoding and mpv IPC reads. With the popover open they also captured full control renders and AppKit view invalidation. The candidate reduces ordinary position publications from four per second to one with the popover closed. Opening refreshes the position immediately. While open, ordinary position ticks update the slider and clock without rewriting the other controls. [Native bridge and playback architecture](MACOS.md)
+
+| Local Opus phase | App CPU, % of one core | App interrupt wakeups/s | App physical footprint, MiB |
+| --- | ---: | ---: | ---: |
+| Idle | 0.013 → 0.015 | 0.43 → 0.32 | 21.76 → 21.45 |
+| Playing, closed | 0.17 → 0.21 | 0.75 → 0.75 | 21.92 → 21.56 |
+| Child exit, closed | 0.18 → 0.24 | 1.51 → 1.39 | 21.86 → 21.49 |
+| Playing, open | 2.84 → 0.57 | 4.76 → 1.17 | 33.15 → 32.91 |
+
+These are baseline-to-candidate values from one complete matched pair. Open-playback WindowServer CPU moved from 4.76% to 2.31% of one core and whole-Mac GPU active residency from 1.49% to 0.80%. App Energy Impact during that phase rose from 2.45 to 6.44 score/s. mpv physical footprint rose from 154 to 203 MiB. Whole-Mac power varied with background load. The comparison supports a reduction in open-player CPU and interrupt wakeups. It leaves sustained memory and power savings unproven. [Process, memory and graphics charts](evidence/perf/README.md)
+
+The replacement mpv restored the speaker route in 0.43 s on baseline and 0.33 s on candidate. Both resumed within 0.05 s of the sampled position. The local Rust gates passed 61 regular tests and all four separately run fixtures. The native package, Swift typecheck and AppKit smoke checks passed on M1 Pro. The Rust audio transport fixtures used null audio output.
+
+### YouTube network playback
+
+The M4 signed-in attempt stopped before playback. The isolated app did not establish its browser-derived session within the 14-second run or the 20-second diagnostic. The M1 Pro fallback streamed the same public YouTube recording in both builds while signed out. CoreAudio and the built-in speakers carried the 48 kHz stereo output. [Separate network measurements](evidence/perf/README.md#youtube-network-playback)
+
+In the 12-second closed-player windows, app CPU moved from 0.16% to 0.24% of one core. App interrupt wakeups moved from 1.03 to 0.88 per second. App physical footprint moved from 21.90 to 23.02 MiB and mpv footprint from 133.89 to 117.49 MiB. This short pair leaves sustained resource savings during network playback unproven.
+
 ## Native runtime correction
 
 The 9 October user-supplied native inspection identified two unused built-in Lua scripts still loaded by the installed 0.5.0 package. The invocation now uses mpv's exact `--load-positioning=no` and `--load-context-menu=no` switches, and the existing production-transport test checks both through IPC. No memory or CPU saving is assigned to this cleanup without measurement. Flat EQ was already bypassed (`af=[]` in the inspection); output selection, audio format, normalization, source-quality selection, cache limits and dependencies are unchanged.
@@ -36,7 +59,7 @@ User-reported measurements on an Apple M4 / macOS 27.0 (26A428), installed revis
 | Physical footprint, three snapshots | 28.22 / 28.28 / 28.34 MiB | 101.27 / 204.59 / 141.49 MiB |
 | Reported process-lifetime footprint peak | 30.8 MiB | 432.14 MiB |
 
-Playback used AVFoundation, 48 kHz stereo Opus, float output and approximately 5 MiB of demux cache. Two short stack samples predominantly showed normal waits; the earlier full-core incident did not recur. Footprint fell as playback continued, so the record establishes variable allocation, not an unbounded leak or its cause. These are separate process footprints, not RSS or a deduplicated application total. Real output A/B, pause/resume, device changes and acoustic acceptance were not performed. The authoring session has no Mac/OMV execution route; these checks remain native work. No claim of sustained sub-100 MB or 50 MB playback is established.
+Playback used AVFoundation, 48 kHz stereo Opus, float output and approximately 5 MiB of demux cache. Two short stack samples predominantly showed normal waits; the earlier full-core incident did not recur. Footprint fell as playback continued, so the record establishes variable allocation, not an unbounded leak or its cause. These are separate process footprints, not RSS or a deduplicated application total. The October checks did not cover real-output A/B, pause/resume, device changes or acoustic acceptance. No claim of sustained sub-100 MB or 50 MB playback is established.
 
 ## Applied result
 
@@ -90,6 +113,6 @@ These are account-free CI observations, not live click-to-audio or a matched pre
 
 The earlier native report measured app footprint 34.0M idle / 43.0M during playback-state observation, plus 116.7M for its mpv child. These are previous-build, separate-process readings. The later screenshots show 107.5–133 MB without memory-column headings; their metric is not inferred.
 
-No matched before/after same-Mac memory comparison, acoustic onset/dropout measurement, real IME-composition acceptance or long-term guarantee is established. Removal of the OS AutoFill helper is not established. No real account was accessed or modified for CI. Raw account reports/captures stay outside Git/CI. Distribution remains ad-hoc signed and not notarized.
+Acoustic onset and dropouts, real IME composition and long-running memory behavior still need direct checks. Removal of the OS AutoFill helper is not established. No real account was accessed or modified for CI. Raw account reports/captures stay outside Git/CI. Distribution remains ad-hoc signed and not notarized.
 
 [PR #5](https://github.com/Xon333/ytfast-macos/pull/5) retains the earlier native report and dismissal evidence. [Predecessor CI](https://github.com/Xon333/ytfast-macos/actions/runs/37808615571) and [0.4.0 package](https://github.com/Xon333/ytfast-macos/actions/runs/37808615571/artifacts/11564426394) preserve source `71c982f`, package revision `0a56c40`, and its measured mpv correction.
