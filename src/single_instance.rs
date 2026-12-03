@@ -95,8 +95,8 @@ pub fn notify(runtime: &Path, message: &Message) -> std::io::Result<bool> {
 
 fn forward(mut stream: UnixStream, message: &Message) -> std::io::Result<()> {
     stream.write_all(message.line().as_bytes())?;
-    stream.shutdown(std::net::Shutdown::Write)?;
-    // The existing protocol acknowledges delivery by closing the connection.
+    // The newline completes the request. The listener may close immediately,
+    // before a sender could half-close its side on macOS.
     match stream.read(&mut [0])? {
         0 => Ok(()),
         _ => Err(std::io::Error::new(
