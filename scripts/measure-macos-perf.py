@@ -17,6 +17,7 @@ import socket
 import subprocess
 import tempfile
 import time
+from urllib.parse import urlsplit
 
 SCRIPTS = Path(__file__).resolve().parent
 RUNTIME = Path(f"/tmp/ytfast-{os.geteuid()}")
@@ -80,7 +81,7 @@ def player(app, exclude=None):
     return None
 
 
-def condition(observer, app_pid, shown, child=None):
+def condition(observer, app_pid, shown, child=None, online=False):
     result = output(observer, "popover", str(app_pid))
     if result != ("visible" if shown else "hidden"):
         raise RuntimeError(f"Unexpected popover state: {result}")
@@ -93,6 +94,11 @@ def condition(observer, app_pid, shown, child=None):
     state.update({key: ipc(path, key) for key in
                   ("current-ao", "audio-out-params", "pause", "time-pos", "volume", "mute")})
     state["route"] = output(observer, "route", str(pid))
+    if online:
+        source = urlsplit(ipc(path, "path") or "")
+        if source.scheme != "https" or not (source.hostname or "").endswith(".googlevideo.com"):
+            raise RuntimeError("The player did not load YouTube-hosted HTTPS media")
+        state["youtube_https_media"] = True
     audio = state["audio-out-params"] or {}
     if (state["route"] != "built-in speakers" or state["current-ao"] in (None, "null")
             or audio.get("samplerate") != 48000 or audio.get("channel-count") != 2
@@ -147,7 +153,7 @@ def samples(raw, app, child_pids):
 
 def measure(phase, args, observer, app, child=None, restart=None):
     shown = phase == "popover"
-    initial = condition(observer, app.pid, shown, child)
+    initial = condition(observer, app.pid, shown, child, bool(args.youtube_id))
     before = {"app": memory(app.pid)}
     if child:
         before["mpv"] = memory(child[0])
@@ -178,7 +184,7 @@ def measure(phase, args, observer, app, child=None, restart=None):
         "intr_wakeups_s": (after_counters["intr_wakeups"] - before_counters["intr_wakeups"]) / span,
         "idle_wakeups_s": (after_counters["idle_wakeups"] - before_counters["idle_wakeups"]) / span,
     }
-    final = condition(observer, app.pid, shown, new_child)
+    final = condition(observer, app.pid, shown, new_child, bool(args.youtube_id))
     if child and final["time-pos"] <= initial["time-pos"] + 1:
         raise RuntimeError("Fixture playback did not advance")
     after = {"app": memory(app.pid)}
@@ -198,7 +204,7 @@ def measure(phase, args, observer, app, child=None, restart=None):
 
 
 @contextmanager
-def isolated_app(binary, work, mpv, media):
+def isolated_app(binary, work, mpv, media, youtube_id):
     if subprocess.run(["pgrep", "-x", "ytfast"], stdout=subprocess.DEVNULL).returncode == 0:
         raise RuntimeError("An existing YTfast process is running")
     RUNTIME.mkdir(mode=0o700)  # Refuse to reuse a live or stale runtime.
@@ -211,22 +217,27 @@ def isolated_app(binary, work, mpv, media):
         tools = work / "bin"
         tools.mkdir()
         (tools / "mpv").symlink_to(mpv)
-        track = {"video_id": TRACK_ID, "title": "Synthetic 440 Hz tone", "artists": [], "duration": 240}
+        track = {"video_id": youtube_id or TRACK_ID, "artists": [],
+                 "title": "Public YouTube fixture" if youtube_id else "Synthetic 440 Hz tone",
+                 "duration": 0 if youtube_id else 240}
         session = {"queue": {"entries": [{"track": track, "added": False}], "context": [0]},
-                   "index": 0, "position": 65.25, "volume": 35, "shuffle": False,
+                   "index": 0, "position": 0 if youtube_id else 65.25, "volume": 35, "shuffle": False,
                    "repeat": "Off", "autoplay": False, "normalize": False}
         (cache / "session.json").write_text(json.dumps(session))
-        stream = {"itag": 251, "url": str(media), "expires": int(time.time()) + 3600}
-        (RUNTIME / "streams.json").write_text(json.dumps({"scope": None, "streams": {TRACK_ID: stream}}))
-        # CoreAudio and local UNIX sockets stay available. Block network and the
-        # real Library even if account discovery changes its home lookup.
+        if not youtube_id:
+            stream = {"itag": 251, "url": str(media), "expires": int(time.time()) + 3600}
+            (RUNTIME / "streams.json").write_text(json.dumps({"scope": None, "streams": {TRACK_ID: stream}}))
+        # Permit network playback only for the public recording. The real
+        # browser and Keychain directories stay blocked for both workloads.
         library = str(Path.home() / "Library").replace("\\", "\\\\").replace('"', '\\"')
-        profile = f"""(version 1)(allow default)(deny network-outbound (remote ip "*:*"))
+        network = "" if youtube_id else '(deny network-outbound (remote ip "*:*"))'
+        profile = f"""(version 1)(allow default){network}
 (deny file-read* file-write* (subpath "{library}/Application Support")
 (subpath "{library}/Keychains") (subpath "{library}/Caches/ytfast"))"""
         command = ["/usr/bin/sandbox-exec", "-p", profile, str(binary)]
         env = {"HOME": str(home), "CFFIXED_USER_HOME": str(home), "TMPDIR": str(work),
-               "PATH": f"{tools}:/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8"}
+               "PATH": f"{tools}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+               "LANG": "en_US.UTF-8"}
 
         def cli(action):
             if proc.poll() is not None or not (RUNTIME / "ytfast.sock").is_socket():
@@ -256,10 +267,11 @@ def isolated_app(binary, work, mpv, media):
 
 def run(args, work):
     media = work / "fixture.webm"
-    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
-                    "sine=frequency=440:sample_rate=48000:duration=240", "-ac", "2",
-                    "-c:a", "libopus", "-b:a", "256k", "-fflags", "+bitexact", str(media)],
-                   check=True, timeout=60)
+    if not args.youtube_id:
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                        "sine=frequency=440:sample_rate=48000:duration=240", "-ac", "2",
+                        "-c:a", "libopus", "-b:a", "256k", "-fflags", "+bitexact", str(media)],
+                       check=True, timeout=60)
     observer = work / "observe"
     subprocess.run(["xcrun", "clang", "-O2", "-Wall", "-Wextra",
                     SCRIPTS / "macos-perf-observe.c", "-o", observer,
@@ -279,13 +291,18 @@ def run(args, work):
         "model": output("sysctl", "-n", "hw.model"), "os": output("sw_vers", "-productVersion"),
         "os_build": output("sw_vers", "-buildVersion"), "power_source": power_source,
         "system_output_volume": int(re.search(r"output volume:(\d+)", volume)[1]),
-        "fixture": "240 s generated Opus, 440 Hz, stereo, 48 kHz, 256 kbps target; real built-in speaker output",
-        "fixture_sha256": digest(media), "ffmpeg_version": output("ffmpeg", "-version").splitlines()[0],
         "collector_sha256": digest(Path(__file__)),
         "observer_sha256": digest(SCRIPTS / "macos-perf-observe.c"),
         "sample_interval_ms": INTERVAL_MS, "phase_samples": args.samples,
         "started_utc": datetime.now(timezone.utc).isoformat(), "phases": [],
     }
+
+    if args.youtube_id:
+        report.update(fixture="Public on-demand YouTube recording; signed-out HTTPS streaming; built-in speakers",
+                      youtube_video_id=args.youtube_id, yt_dlp_version=output("yt-dlp", "--version"))
+    else:
+        report.update(fixture="240 s generated Opus, 440 Hz, stereo, 48 kHz, 256 kbps target; built-in speakers",
+                      fixture_sha256=digest(media), ffmpeg_version=output("ffmpeg", "-version").splitlines()[0])
 
     def capture(phase, app, child=None, restart=None):
         print(f"{args.revision} {args.trial} {phase}", flush=True)
@@ -299,36 +316,38 @@ def run(args, work):
                                    check=True, timeout=15, stdout=subprocess.DEVNULL)
         return current
 
-    with isolated_app(binary, work, args.mpv, media) as (app, cli):
+    with isolated_app(binary, work, args.mpv, media, args.youtube_id) as (app, cli):
         time.sleep(5)
-        capture("idle", app)
+        if not args.youtube_id:
+            capture("idle", app)
         cli("play")
-        old = wait_for(lambda: player(app.pid))
+        old = wait_for(lambda: player(app.pid), seconds=45 if args.youtube_id else 8)
         time.sleep(5)
         capture("playback", app, old)
 
-        def restart(child, started):
-            position = ipc(child[1], "time-pos")
-            if int(output("ps", "-p", str(child[0]), "-o", "ppid=")) != app.pid:
-                raise RuntimeError("The player is no longer a child of the fixture app")
-            exited = time.monotonic()
-            os.kill(child[0], signal.SIGKILL)
-            new = wait_for(lambda: player(app.pid, exclude=child[0]))
-            wait_for(lambda: output(observer, "route", str(new[0])) == "built-in speakers")
-            if abs(position - new[2]) > 2:
-                raise RuntimeError("Recovery did not preserve the position within 2 s")
-            return new, {"exit_s_after_sampler_launch": exited - started,
-                         "replacement_route_s_after_exit": time.monotonic() - exited,
-                         "position_before_exit_s": position, "replacement_position_s": new[2]}
+        if not args.youtube_id:
+            def restart(child, started):
+                position = ipc(child[1], "time-pos")
+                if int(output("ps", "-p", str(child[0]), "-o", "ppid=")) != app.pid:
+                    raise RuntimeError("The player is no longer a child of the fixture app")
+                exited = time.monotonic()
+                os.kill(child[0], signal.SIGKILL)
+                new = wait_for(lambda: player(app.pid, exclude=child[0]))
+                wait_for(lambda: output(observer, "route", str(new[0])) == "built-in speakers")
+                if abs(position - new[2]) > 2:
+                    raise RuntimeError("Recovery did not preserve the position within 2 s")
+                return new, {"exit_s_after_sampler_launch": exited - started,
+                             "replacement_route_s_after_exit": time.monotonic() - exited,
+                             "position_before_exit_s": position, "replacement_position_s": new[2]}
 
-        replacement = capture("recovery", app, old, restart)
-        for _ in range(3):
-            cli("show")
-            wait_for(lambda: output(observer, "popover", str(app.pid)) == "visible")
-            time.sleep(5)
-            if output(observer, "popover", str(app.pid)) == "visible":
-                break
-        capture("popover", app, replacement)
+            current = capture("recovery", app, old, restart)
+            for _ in range(3):
+                cli("show")
+                wait_for(lambda: output(observer, "popover", str(app.pid)) == "visible")
+                time.sleep(5)
+                if output(observer, "popover", str(app.pid)) == "visible":
+                    break
+            capture("popover", app, current)
         cli("quit")
         if app.wait(timeout=8):
             raise RuntimeError("The fixture app failed to quit cleanly")
@@ -372,10 +391,13 @@ def main():
     parser.add_argument("--trial", type=int, required=True)
     parser.add_argument("--samples", type=int, default=6, help="3-second intervals per phase")
     parser.add_argument("--out", type=Path, required=True, help="directory for paired JSON and CSV")
+    parser.add_argument("--youtube-id", help="stream a public YouTube recording in a separate capture directory")
     parser.add_argument("--stack-dir", type=Path, help="sample stacks outside the measured windows")
     args = parser.parse_args()
     if args.samples < 2 or args.trial < 1:
         parser.error("use at least two samples and a positive trial number")
+    if args.youtube_id and not re.fullmatch(r"[a-zA-Z0-9_-]{11}", args.youtube_id):
+        parser.error("provide a public YouTube video ID")
     args.app, args.mpv = args.app.resolve(), args.mpv.resolve(strict=True)
     if (args.app.name != "YTfast.app" or args.app.is_relative_to("/Applications")
             or args.app.is_relative_to(Path.home() / "Applications")):
@@ -386,6 +408,9 @@ def main():
     destination = args.out / f"{args.revision}-{args.trial:02}.json"
     if destination.exists():
         parser.error(f"trial already exists: {destination.name}")
+    reports = sorted(args.out.glob("baseline-*.json")) + sorted(args.out.glob("candidate-*.json"))
+    if any(json.loads(path.read_text()).get("youtube_video_id") != args.youtube_id for path in reports):
+        parser.error("use separate output directories for each workload")
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="ytfast-perf-") as directory:
         work = Path(directory)
@@ -393,7 +418,7 @@ def main():
             report = run(args, work)
         except Exception:
             log = work / "app.log"
-            if log.exists():
+            if log.exists() and not args.youtube_id:
                 print(log.read_text())
             raise
     destination.write_text(json.dumps(report, indent=2) + "\n")

@@ -1,0 +1,218 @@
+{
+  "revision": "baseline",
+  "trial": 1,
+  "source_revision": "d3395b92efc23a5d06d180adee258a44c4313258",
+  "binary_sha256": "a9bdbabb95301c383c7f6ae9594bf7fdb92b3c3572b14af8ef0ec16bbd2c4b1e",
+  "mpv_version": "mpv v0.42.0 Copyright \u00a9 2000-2026 mpv/MPlayer/mplayer2 projects",
+  "mpv_sha256": "89684fcf1b0218f4f38ca3558102b8a77e9b40e36149ada02e2d523dade67b36",
+  "chip": "Apple M1 Pro",
+  "model": "MacBookPro18,3",
+  "os": "27.2.1",
+  "os_build": "26B131",
+  "power_source": "AC Power",
+  "system_output_volume": 13,
+  "collector_sha256": "77f823eb533daca61d3d264363ce134fb61322f54aee8d6e4dc54c36028e8d9c",
+  "observer_sha256": "766035986f7951cef583abc1d6e40e0f295b2ba820911359d9e7a8cdf4ead68e",
+  "sample_interval_ms": 3000,
+  "phase_samples": 4,
+  "started_utc": "2026-12-03T07:56:12.346909+00:00",
+  "phases": [
+    {
+      "phase": "playback",
+      "before": {
+        "popover": "hidden",
+        "current-ao": "coreaudio",
+        "audio-out-params": {
+          "samplerate": 48000,
+          "channel-count": 2,
+          "channels": "stereo",
+          "hr-channels": "stereo",
+          "format": "floatp"
+        },
+        "pause": false,
+        "time-pos": 4.939285,
+        "volume": 35.0,
+        "mute": false,
+        "route": "built-in speakers",
+        "youtube_https_media": true
+      },
+      "after": {
+        "popover": "hidden",
+        "current-ao": "coreaudio",
+        "audio-out-params": {
+          "samplerate": 48000,
+          "channel-count": 2,
+          "channels": "stereo",
+          "hr-channels": "stereo",
+          "format": "floatp"
+        },
+        "pause": false,
+        "time-pos": 17.78637,
+        "volume": 35.0,
+        "mute": false,
+        "route": "built-in speakers",
+        "youtube_https_media": true
+      },
+      "recovery": null,
+      "app_counters": {
+        "span_s": 12.623999250005,
+        "before": {
+          "cpu_ticks": 6672529,
+          "cpu_ns": 278022041,
+          "intr_wakeups": 49,
+          "idle_wakeups": 0
+        },
+        "after": {
+          "cpu_ticks": 7170488,
+          "cpu_ns": 298770333,
+          "intr_wakeups": 62,
+          "idle_wakeups": 0
+        },
+        "cpu_pct": 0.164355934986227,
+        "intr_wakeups_s": 1.029784598568861,
+        "idle_wakeups_s": 0.0
+      },
+      "memory_at_start": {
+        "app": {
+          "rss_bytes": 91701248,
+          "physical_footprint_bytes": 22938560
+        },
+        "mpv": {
+          "rss_bytes": 178143232,
+          "physical_footprint_bytes": 98173960
+        }
+      },
+      "memory_at_end": {
+        "app": {
+          "rss_bytes": 91832320,
+          "physical_footprint_bytes": 22987688
+        },
+        "mpv": {
+          "rss_bytes": 262586368,
+          "physical_footprint_bytes": 182617168
+        }
+      },
+      "power_samples": [
+        {
+          "elapsed_s": 3.018818,
+          "interval_s": 3.018817666,
+          "timestamp_utc": "2026-12-03T07:56:29+00:00",
+          "thermal_pressure": "Nominal",
+          "battery_percent": 80,
+          "host_cpu_active_pct": 61.461425000000006,
+          "mpv_processes_sampled": 1,
+          "app_cpu_pct": 0.143928,
+          "app_intr_wakeups_s": 1.32508,
+          "app_idle_wakeups_s": 0.0,
+          "app_energy_impact_s": 1.21013,
+          "mpv_cpu_pct": 2.1057200000000003,
+          "mpv_intr_wakeups_s": 23.8514,
+          "mpv_idle_wakeups_s": 0.0,
+          "mpv_energy_impact_s": 40.8626,
+          "windowserver_cpu_pct": 6.31876,
+          "windowserver_intr_wakeups_s": 291.186,
+          "windowserver_idle_wakeups_s": 0.0,
+          "windowserver_energy_impact_s": 6.06647,
+          "coreaudiod_cpu_pct": 10.1005,
+          "coreaudiod_intr_wakeups_s": 116.938,
+          "coreaudiod_idle_wakeups_s": 0.0,
+          "coreaudiod_energy_impact_s": 7.76316,
+          "cpu_mw": 14461.3,
+          "gpu_mw": 10.2689,
+          "combined_mw": 14471.6,
+          "gpu_active_pct": 4.155399999999998
+        },
+        {
+          "elapsed_s": 6.039599,
+          "interval_s": 3.020781583,
+          "timestamp_utc": "2026-12-03T07:56:32+00:00",
+          "thermal_pressure": "Nominal",
+          "battery_percent": 80,
+          "host_cpu_active_pct": 58.6765875,
+          "mpv_processes_sampled": 1,
+          "app_cpu_pct": 0.10738700000000001,
+          "app_intr_wakeups_s": 0.662083,
+          "app_idle_wakeups_s": 0.0,
+          "app_energy_impact_s": 1.18055,
+          "mpv_cpu_pct": 2.01102,
+          "mpv_intr_wakeups_s": 20.5246,
+          "mpv_idle_wakeups_s": 0.0,
+          "mpv_energy_impact_s": 39.9592,
+          "windowserver_cpu_pct": 1.09721,
+          "windowserver_intr_wakeups_s": 243.316,
+          "windowserver_idle_wakeups_s": 0.0,
+          "windowserver_energy_impact_s": 0.557505,
+          "coreaudiod_cpu_pct": 10.4763,
+          "coreaudiod_intr_wakeups_s": 117.52,
+          "coreaudiod_idle_wakeups_s": 0.0,
+          "coreaudiod_energy_impact_s": 7.015,
+          "cpu_mw": 14463.1,
+          "gpu_mw": 0.33104,
+          "combined_mw": 14463.5,
+          "gpu_active_pct": 0.22619999999999862
+        },
+        {
+          "elapsed_s": 9.059634,
+          "interval_s": 3.020035208,
+          "timestamp_utc": "2026-12-03T07:56:35+00:00",
+          "thermal_pressure": "Nominal",
+          "battery_percent": 80,
+          "host_cpu_active_pct": 55.6971125,
+          "mpv_processes_sampled": 1,
+          "app_cpu_pct": 0.180308,
+          "app_intr_wakeups_s": 0.662253,
+          "app_idle_wakeups_s": 0.0,
+          "app_energy_impact_s": 3.04286,
+          "mpv_cpu_pct": 2.12216,
+          "mpv_intr_wakeups_s": 21.5232,
+          "mpv_idle_wakeups_s": 0.0,
+          "mpv_energy_impact_s": 42.0484,
+          "windowserver_cpu_pct": 4.729290000000001,
+          "windowserver_intr_wakeups_s": 250.0,
+          "windowserver_idle_wakeups_s": 0.0,
+          "windowserver_energy_impact_s": 31.8459,
+          "coreaudiod_cpu_pct": 13.2287,
+          "coreaudiod_intr_wakeups_s": 118.543,
+          "coreaudiod_idle_wakeups_s": 0.0,
+          "coreaudiod_energy_impact_s": 50.8377,
+          "cpu_mw": 12635.9,
+          "gpu_mw": 1.32449,
+          "combined_mw": 12637.3,
+          "gpu_active_pct": 0.443300000000002
+        },
+        {
+          "elapsed_s": 12.105399,
+          "interval_s": 3.045765041,
+          "timestamp_utc": "2026-12-03T07:56:38+00:00",
+          "thermal_pressure": "Nominal",
+          "battery_percent": 80,
+          "host_cpu_active_pct": 55.8554,
+          "mpv_processes_sampled": 1,
+          "app_cpu_pct": 0.22525699999999999,
+          "app_intr_wakeups_s": 1.31328,
+          "app_idle_wakeups_s": 0.0,
+          "app_energy_impact_s": 3.20338,
+          "mpv_cpu_pct": 2.1996700000000002,
+          "mpv_intr_wakeups_s": 21.3408,
+          "mpv_idle_wakeups_s": 0.0,
+          "mpv_energy_impact_s": 40.9212,
+          "windowserver_cpu_pct": 11.406,
+          "windowserver_intr_wakeups_s": 506.926,
+          "windowserver_idle_wakeups_s": 0.0,
+          "windowserver_energy_impact_s": 179.112,
+          "coreaudiod_cpu_pct": 10.2355,
+          "coreaudiod_intr_wakeups_s": 116.882,
+          "coreaudiod_idle_wakeups_s": 0.0,
+          "coreaudiod_energy_impact_s": 7.84235,
+          "cpu_mw": 11576.1,
+          "gpu_mw": 41.3689,
+          "combined_mw": 11617.4,
+          "gpu_active_pct": 10.553599999999996
+        }
+      ]
+    }
+  ],
+  "fixture": "Public on-demand YouTube recording; signed-out HTTPS streaming; built-in speakers",
+  "youtube_video_id": "aqz-KE-bpKQ",
+  "yt_dlp_version": "2026.10.26"
+}

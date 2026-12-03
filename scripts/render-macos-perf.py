@@ -93,6 +93,10 @@ def label(x, y, text, size=13, fill="#17263a", extra=""):
     return f'<text x="{x}" y="{y}" font-size="{size}" fill="{fill}" {extra}>{escape(text)}</text>'
 
 
+def metric_value(value):
+    return f"{value:,.0f}" if value >= 1000 else f"{value:.3g}"
+
+
 def metric_panel(x, y, height, phases, panel, trials):
     field, title, unit = panel
     plot_x, plot_width = x + 136, 294
@@ -108,7 +112,7 @@ def metric_panel(x, y, height, phases, panel, trials):
         tick_x = plot_x + plot_width * fraction
         parts += [
             f'<path d="M {tick_x} {y + 54} v {height - 79}" stroke="#cfd8e3"/>',
-            label(tick_x, y + height - 10, f"{maximum * fraction:,.4g}", 11, "#46556b", 'text-anchor="middle"'),
+            label(tick_x, y + height - 10, metric_value(maximum * fraction), 11, "#46556b", 'text-anchor="middle"'),
         ]
     for index, phase in enumerate(phases):
         top = y + 57 + 33 * index
@@ -125,7 +129,7 @@ def metric_panel(x, y, height, phases, panel, trials):
                     dot = plot_x + plot_width * sample / maximum
                     parts.append(f'<circle cx="{dot:.2f}" cy="{center}" r="2.5" fill="{ink}">'
                                  f'<title>{name} trial · {sample:,.5g}</title></circle>')
-                number = f"{value:,.3g}"
+                number = metric_value(value)
             parts.append(label(x + 480, center + 4, number, 11, ink, 'text-anchor="end"'))
     return parts
 
