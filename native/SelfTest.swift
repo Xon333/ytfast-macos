@@ -6,7 +6,10 @@ import MediaPlayer
 final class TestAPI: PlayerAPI {
     var state = State()
     var sent: [[String: Any]] = []
-    func send(_ action: [String: Any]) -> State? { sent.append(action); return state }
+    func send(_ action: [String: Any], completion: @escaping (State?) -> Void) {
+        sent.append(action); completion(state)
+    }
+    func stop() {}
     func last(_ operation: String) -> [String: Any]? { sent.last { $0["op"] as? String == operation } }
 }
 
@@ -59,6 +62,10 @@ private func verifyNowPlaying(_ controller: MenuApp, api: TestAPI) {
     verify(info.nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double == 0 && commands.playCommand.isEnabled)
     api.state.track = nil; publish()
     verify(info.nowPlayingInfo == nil && !commands.togglePlayPauseCommand.isEnabled && !commands.changePlaybackPositionCommand.isEnabled)
+    api.state.pending_selection = true; publish()
+    verify(controller.panel.playButton.isEnabled && controller.panel.playButton.accessibilityLabel() == "Play" &&
+        commands.playCommand.isEnabled && !commands.changePlaybackPositionCommand.isEnabled,
+        "a cancelled first selection must still be playable before track metadata arrives")
     api.state = original; controller.refresh()
 }
 
@@ -108,7 +115,7 @@ func selfTest() {
     verify(api.sent.dropFirst(beforeKeyboard).compactMap { $0["op"] as? String } == ["shuffle"], "focused Shuffle dispatched \(Array(api.sent.dropFirst(beforeKeyboard)))")
     let beforePlayKey = api.sent.count
     pressSpace(in: window, on: panel.playButton, panel: panel)
-    verify(api.sent.dropFirst(beforePlayKey).compactMap { $0["action"] as? String } == ["toggle"], "focused Play/Pause must act once")
+    verify(api.sent.dropFirst(beforePlayKey).compactMap { $0["action"] as? String } == ["pause"], "focused Pause must act once")
     pressSpace(in: window, on: panel.muteButton, panel: panel)
     verify(api.last("volume")?["value"] as? Double == 0, "focused Mute must mute")
     pressSpace(in: window, on: panel.accountButton, panel: panel)
@@ -135,15 +142,43 @@ func selfTest() {
     NotificationCenter.default.removeObserver(tracker)
     verify(openedMore, "focused More must open its menu")
     verifyNowPlaying(controller, api: api)
-    api.state.duration = 11 * 3600; api.state.position = 5 * 3600; controller.refresh()
+    let compactTrack = api.state.track
+    let longTitle = String(repeating: "Evening at the concert hall ", count: 15)
+    api.state.track?.title = longTitle; api.state.track?.artist = longTitle
+    api.state.source = longTitle
+    api.state.duration = 23 * 3600; api.state.position = 3599; controller.refresh()
     panel.view.layoutSubtreeIfNeeded()
-    verify(panel.elapsed.stringValue == "5:00:00" && panel.remaining.stringValue == "−6:00:00")
-    for label in [panel.elapsed, panel.remaining] {
-        verify(label.frame.width + 0.5 >= label.intrinsicContentSize.width, "hour-length time must fit")
+    let sliderFrame = panel.seek.frame
+    func checkCompactMetadata() {
+        let transport = panel.previousButton.convert(panel.previousButton.bounds, to: panel.view)
+        for label in [panel.titleLabel, panel.artistLabel, panel.sourceLabel] {
+            let frame = label.convert(label.bounds, to: panel.view)
+            verify(frame.width > 40 && frame.maxX <= transport.minX, "long metadata must leave transport in reach")
+            verify(label.lineBreakMode == .byTruncatingTail && label.toolTip == longTitle)
+        }
     }
-    verify(panel.seek.frame.width >= 100 && panel.preferredContentSize.height == 196)
-    api.state.duration = 240; api.state.position = 62; controller.refresh()
+    checkCompactMetadata()
+    panel.seek.beginEditing()
+    let seekCount = api.sent.count
+    for position in [3600, 36000, 23 * 3600] {
+        panel.seek.doubleValue = Double(position); panel.seekChanged(panel.seek); panel.view.layoutSubtreeIfNeeded()
+        verify(panel.elapsed.stringValue == timeLabel(Double(position)) && panel.remaining.stringValue == "−" + timeLabel(api.state.duration - Double(position)))
+        verify(panel.seek.frame == sliderFrame && sliderFrame.width >= 100, "time labels must not move either endpoint during a drag")
+        for label in [panel.elapsed, panel.remaining] {
+            verify(label.frame.width + 0.5 >= label.intrinsicContentSize.width, "two-digit-hour time must fit")
+        }
+    }
+    verify(api.sent.count == seekCount && panel.preferredContentSize.height == 196)
+    panel.seek.endEditing()
+    verify(api.sent.count == seekCount + 1 && api.last("seek")?["video"] as? String == compactTrack?.id)
+    api.state.position = 3610; controller.refresh()
+    verify(panel.seek.doubleValue == api.state.duration, "an older poll must not undo the committed seek")
+    api.state.error = "Couldn't seek"; controller.refresh()
+    verify(panel.seek.doubleValue == 3610, "a failed seek must expose the last player position")
+    api.state.error = nil; api.state.duration = 240; api.state.position = 62; controller.refresh()
     panel.navigate(.library(0), remember: false)
+    panel.view.layoutSubtreeIfNeeded(); checkCompactMetadata()
+    api.state.track = compactTrack; api.state.source = nil; controller.refresh()
     // NSButton.performClick runs AppKit's event loop. Drain startup callbacks
     // before measuring this particular action.
     // The barrier stops this one run-loop turn; it does not sleep or poll.
@@ -160,12 +195,26 @@ func selfTest() {
     verify(api.last("play")?["target"] as? String == playlistStart && panel.location.key == playlistKey, "inline playlist Play must not open the collection first")
     let afterPlayBrowses = api.sent.filter { $0["op"] as? String == "browse" }
     verify(afterPlayBrowses.count == collectionBrowses, "inline Play dispatched unexpected browsing: \(afterPlayBrowses.dropFirst(collectionBrowses))")
-    let nestedFixture = Page(key: "browse:VLPLowned:", target: browseTarget("VLPLowned"), title: "Late nights", rows: fixture.rows, play: playlistStart, loading: false, more: false)
+    var nestedFixture = Page(key: "browse:VLPLowned:", target: browseTarget("VLPLowned"), title: longTitle, rows: fixture.rows, play: playlistStart, loading: false, more: false)
+    nestedFixture.rows[0].title = longTitle; nestedFixture.rows[0].subtitle = longTitle
     api.state.pages = [fixture, nestedFixture]; controller.refresh()
     panel.navigate(Location.from(nestedFixture.target, title: nestedFixture.title)!)
     let collectionHeight = panel.preferredContentSize.height
     verify(collectionHeight == playerLibraryHeight, "collection navigation must replace the sections row instead of adding another row")
     verify(!panel.sections.isHidden && !panel.pagePlay.isHidden, "collection navigation at \(panel.location.key): sectionsHidden=\(panel.sections.isHidden), playHidden=\(panel.pagePlay.isHidden), pageHasPlay=\(panel.pages[panel.location.key]?.play != nil)")
+    panel.view.layoutSubtreeIfNeeded()
+    let pageHeading = panel.pageTitle.convert(panel.pageTitle.bounds, to: panel.view)
+    let playCollection = panel.pagePlay.convert(panel.pagePlay.bounds, to: panel.view)
+    verify(pageHeading.width > 60 && pageHeading.maxX <= playCollection.minX && panel.pageTitle.toolTip == longTitle)
+    let longCell = panel.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as! MusicCell
+    for hovered in [false, true] {
+        longCell.showActions(hovered); longCell.layoutSubtreeIfNeeded()
+        let boundary = hovered ? longCell.playActionButton.frame.minX : longCell.accessory.frame.minX
+        for label in [longCell.title, longCell.subtitle] {
+            verify(label.frame.width > 100 && label.frame.maxX <= boundary && label.lineBreakMode == .byTruncatingTail)
+        }
+        verify(longCell.toolTip == longTitle + "\n" + longTitle && longCell.accessibilityLabel() == longTitle + ", " + longTitle)
+    }
     panel.back(nil); api.state.pages = [fixture]; controller.refresh()
     verify(panel.makeMoreMenu().items.first?.state == .on)
     panel.toggleNormalization(nil)
@@ -206,8 +255,11 @@ func selfTest() {
     controller.refresh(); verify(panel.table.numberOfRows == 1000)
     api.state.loading = true; api.state.playing = false; controller.refresh()
     verify(panel.playButton.isEnabled && panel.playButton.toolTip == "Cancel loading")
+    let beforeCancel = api.sent.count
     panel.playButton.performClick(nil)
-    verify(api.last("transport")?["action"] as? String == "toggle")
+    panel.playButton.performClick(nil)
+    verify(api.sent.dropFirst(beforeCancel).compactMap { $0["action"] as? String } == ["pause", "pause"],
+        "repeated Cancel loading while awaiting a snapshot must preserve the pause intent")
     api.state.loading = false
     for (phase, status, action) in [("starting", "Starting…", "Cancel loading"), ("recovering", "Resuming…", "Cancel recovery"),
             ("offline", "Waiting for network", "Cancel recovery"), ("buffering", "Buffering…", "Pause"), ("seeking", "Seeking…", "Pause")] {
@@ -304,10 +356,26 @@ func selfTest() {
     api.state.track = Song(id: "lmnopqrstuv", title: "Track two", artist: "Demo"); controller.refresh()
     panel.seek.endEditing()
     verify(api.sent.filter { $0["op"] as? String == "seek" }.count == seeksBeforeChange, "a drag begun on the previous song must not seek its successor")
-    panel.volume.beginEditing(); panel.volume.doubleValue = 32; panel.volumeChanged(panel.volume)
+    func volumeSends() -> Int { api.sent.filter { $0["op"] as? String == "volume" }.count }
+    let volumeStart = volumeSends()
+    panel.volume.beginEditing()
+    for value in 0...31 { panel.volume.doubleValue = Double(value); panel.volumeChanged(panel.volume) }
+    verify(volumeSends() == volumeStart + 1, "a drag burst must send only its first sample before the timer fires")
+    let volumeDeadline = Date().addingTimeInterval(1)
+    while volumeSends() == volumeStart + 1 && Date() < volumeDeadline {
+        _ = RunLoop.current.run(mode: .eventTracking, before: Date().addingTimeInterval(0.01))
+    }
+    verify(volumeSends() == volumeStart + 2 && api.last("volume")?["value"] as? Double == 31, "a held drag must send its newest volume in tracking mode")
+    panel.volume.doubleValue = 32; panel.volumeChanged(panel.volume)
     api.state.volume = 70; controller.refresh()
     verify(panel.volume.doubleValue == 32)
     panel.volume.endEditing()
+    verify(volumeSends() == volumeStart + 3 && api.last("volume")?["value"] as? Double == 32,
+        "mouse-up must immediately send the final volume")
+    api.state.volume = 12; controller.refresh()
+    verify(panel.volume.doubleValue == 32, "an older volume poll must not move the thumb after release")
+    panel.mute(nil); panel.mute(nil)
+    verify(api.last("volume")?["value"] as? Double == 32, "Mute followed by Unmute must restore the visible volume before a backend reply")
     api.state.volume = 32; controller.refresh()
     panel.mute(nil); verify(api.last("volume")?["value"] as? Double == 0)
     api.state.volume = 0; controller.refresh()
@@ -317,16 +385,25 @@ func selfTest() {
     // uses transport instead of another YouTube queue request.
     let songTarget = encodeTarget("Watch", ["video_id": "lmnopqrstuv", "playlist_id": NSNull(), "params": NSNull()])
     api.state.pages = [Page(key: playlistKey, target: browseTarget(playlistID), title: "Playlists", rows: [Row(title: "Track two", subtitle: "Demo", play: songTarget, video: "lmnopqrstuv")], loading: false, more: false)]
+    api.state.playing = true
     controller.refresh(); panel.table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
     let playsBefore = api.sent.filter { $0["op"] as? String == "play" }.count
     panel.activateSelectedRow()
     verify(api.sent.filter { $0["op"] as? String == "play" }.count == playsBefore)
-    verify(api.last("transport")?["action"] as? String == "toggle")
+    verify(api.last("transport")?["action"] as? String == "pause" && api.last("transport")?["video"] as? String == "lmnopqrstuv")
     let trackCell = panel.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as! MusicCell
     trackCell.showActions(true)
     verify(!trackCell.playActionButton.isHidden && !trackCell.addActionButton.isHidden)
     api.state.loading = true; api.state.playback_phase = "buffering"; controller.refresh()
     verify(panel.makeRowMenu(0)?.items.first?.title == "Pause" && trackCell.playActionButton.accessibilityLabel() == "Pause")
+    let capturedPause = panel.makeRowMenu(0)!.items.first!
+    api.state.loading = false; api.state.playing = false; controller.refresh()
+    let capturedPlay = panel.makeRowMenu(0)!.items.first!
+    panel.rowMenuAction(capturedPause)
+    verify(api.last("transport")?["action"] as? String == "pause", "stale Pause must never resume")
+    api.state.playing = true; controller.refresh(); panel.rowMenuAction(capturedPlay)
+    verify(api.last("transport")?["action"] as? String == "play", "stale Play must never pause")
+    api.state.loading = true
     api.state.playback_phase = "recovering"; controller.refresh()
     verify(panel.makeRowMenu(0)?.items.first?.title == "Cancel recovery" && trackCell.playActionButton.accessibilityLabel() == "Cancel recovery")
     api.state.loading = false; api.state.playback_phase = nil; controller.refresh()
@@ -334,6 +411,9 @@ func selfTest() {
     trackCell.addActionButton.performClick(nil)
     verify(panel.location.song?.id == "lmnopqrstuv", "row Add must capture that song")
     api.state.track = Song(id: "newcurrent01", title: "Playback moved on", artist: "Demo"); controller.refresh()
+    let requestsAfterAdvance = api.sent.count
+    panel.rowMenuAction(capturedPause)
+    verify(api.sent.count == requestsAfterAdvance, "a captured Pause must never affect the next song")
     verify(panel.location.song?.id == "lmnopqrstuv", "the captured row song must survive playback advancing")
     panel.back(nil)
     api.state.signed_in = false; api.state.pages = []; controller.refresh()
@@ -556,6 +636,7 @@ func selfTest() {
     panel.closed(); window.orderOut(nil)
     let result: [String: Any] = ["result": "pass", "checks": ["prelaunch_wake", "one_status_item", "native_popover", "shuffle", "seek", "editable_only", "captured_song", "1000_scrollable_rows", "visible_cell_reuse", "refresh_preserves_content", "loading_can_pause", "search_dedup", "stale_result_navigation", "signed_out_gating", "actionable_signin", "reconnect_progress", "connecting_transport_gating", "single_profile_label", "missing_profile_not_substituted", "first_load_exposes_cancel", "warm_open_no_reload", "position_ticks_no_reload", "reopen_preserves_destination", "back_restores_search", "search_section_state", "selection_is_not_playback", "seek_tracking_stability", "seek_accounting_for_track_change", "volume_tracking_stability", "mute_restores_volume", "current_song_uses_transport", "inline_account", "search_focus_from_account", "control_hit_areas", "search_descendant_section_state", "library_section_sizing", "connect_hit_area", "inline_collection_play", "single_collection_navigation_row", "normalization_state_dispatch", "row_add_captures_song", "stale_row_action_account_boundary", "search_tab_navigation", "search_preserves_typed_spaces", "search_loading_viewport_stable", "search_history_preserves_draft", "marked_text_not_submitted", "marked_text_survives_snapshot", "search_back_resumes_debounce", "search_focus_resumes_debounce", "search_exits_add_without_write", "row_availability_without_reload", "reused_button_hover_reset"], "warm_open_ms": warmOpenMilliseconds, "warm_open_reloads": warmReloadDelta, "render_1000_rows_ms": renderMilliseconds, "instantiated_rows": liveRows, "player_library_height_pt": playerLibraryHeight, "collection_height_pt": collectionHeight, "compact_height_pt": compactHeight,
         "expanded_fixture_memory": expandedMemory, "collapsed_fixture_memory": memorySample(),
+        "latency_ui_checks": ["stable_seek_geometry", "expanded_compact_title_fit", "collection_row_action_fit", "explicit_row_intent", "late_seek_echo", "failed_seek_restores_position", "coalesced_volume_drag", "late_volume_echo"],
         "recovery_ui_checks": ["compact_button_space", "focused_space_connect", "search_editor_space", "music_table_space", "long_times_fit", "phase_accessibility_and_fit", "current_row_menu_phase", "setup_fix_selectable", "repair_preserves_selection", "library_retry_matches_message", "now_playing_publisher"],
         "compact_checks": ["compact_initial_no_browse", "close_reopen_collapses", "active_page_release", "one_snapshot_owner", "launcher_toggle", "quality_in_more", "source_context_dispatch", "shuffle_before_playback", "shuffle_visible_mode", "round_primary_fill"]]
     print(String(decoding: try! JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]), as: UTF8.self))

@@ -47,6 +47,10 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
     private var seekSongID: String?
     private var lastAudibleVolume = 70.0
     private var lastSentVolume: Double?
+    private var volumeTimer: Timer?
+    private var elapsedWidth: NSLayoutConstraint!
+    private var remainingWidth: NSLayoutConstraint!
+    private var timeLabelLength = 0
     private var keyboardMonitor: Any?
     private var accountGeneration = 0
     private var browserError: String?
@@ -73,7 +77,7 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
     let searchButton = SymbolButton("magnifyingglass", "Search", size: 30)
     let sections = NSSegmentedControl(labels: ["Playlists", "Liked", "Albums"], trackingMode: .selectOne, target: nil, action: nil)
     let backButton = SymbolButton("chevron.left", "Back", size: 28)
-    private let pageTitle = NSTextField(labelWithString: "")
+    let pageTitle = NSTextField(labelWithString: "")
     let pagePlay = SymbolButton("play.fill", "Play this collection", size: 28)
     let refreshButton = SymbolButton("arrow.clockwise", "Refresh", size: 28)
     private let pageSpinner = NSProgressIndicator()
@@ -132,7 +136,7 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
     deinit {
-        searchWork?.cancel(); noticeWork?.cancel()
+        searchWork?.cancel(); noticeWork?.cancel(); volumeTimer?.invalidate()
         if let keyboardMonitor { NSEvent.removeMonitor(keyboardMonitor) }
     }
 
@@ -215,7 +219,7 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         horizontal(heading, [metadata, transport], spacing: 12)
         metadata.widthAnchor.constraint(greaterThanOrEqualToConstant: 100).isActive = true
         fixed(heading, 56)
-        button(playButton, #selector(toggle(_:))); button(previousButton, #selector(previous(_:)))
+        button(playButton, #selector(performPlaybackAction(_:))); button(previousButton, #selector(previous(_:)))
         button(nextButton, #selector(next(_:))); button(shuffleButton, #selector(shuffle(_:)))
         button(addButton, #selector(addSong(_:))); button(muteButton, #selector(mute(_:)))
         shuffleButton.setAccessibilityRole(.checkBox)
@@ -224,7 +228,7 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         seek.endedEditing = { [weak self] in self?.commitSeek() }
         volume.target = self; volume.action = #selector(volumeChanged(_:)); volume.setAccessibilityLabel("Volume")
         volume.beganEditing = { [weak self] in self?.lastSentVolume = nil }
-        volume.endedEditing = { [weak self] in guard let self else { return }; self.volumeChanged(self.volume) }
+        volume.endedEditing = { [weak self] in self?.endVolumeDrag() }
         volume.widthAnchor.constraint(equalToConstant: 72).isActive = true
         for label in [elapsed, remaining] {
             label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
@@ -232,8 +236,9 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
             label.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
         elapsed.alignment = .left; remaining.alignment = .right
-        elapsed.widthAnchor.constraint(greaterThanOrEqualToConstant: 31).isActive = true
-        remaining.widthAnchor.constraint(greaterThanOrEqualToConstant: 35).isActive = true
+        elapsedWidth = elapsed.widthAnchor.constraint(greaterThanOrEqualToConstant: 31)
+        remainingWidth = remaining.widthAnchor.constraint(greaterThanOrEqualToConstant: 35)
+        NSLayoutConstraint.activate([elapsedWidth, remainingWidth])
         horizontal(timeRow, [elapsed, seek, remaining], spacing: 4)
         seek.setContentHuggingPriority(.defaultLow, for: .horizontal)
         fixed(timeRow, 20)
@@ -440,6 +445,8 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
     }
     func closed() {
         visible = false
+        seek.cancelConfirmation(); volume.cancelConfirmation()
+        seekSongID = nil; volumeTimer?.invalidate(); volumeTimer = nil
         if browserExpanded { location.scroll = scroll.contentView.bounds.origin; restoreScroll = true }
         browserExpanded = false; showingAccount = false; browserDirty = true
         messageDetailsVisible = false
@@ -459,12 +466,21 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
             state.error != next.error || state.setup_error != next.setup_error || state.playback_error != next.playback_error ||
             state.notice != next.notice || state.adding != next.adding
         let trackChanged = state.track?.id != next.track?.id
+        let commandFailed = (state.error != next.error && next.error != nil) ||
+            (state.playback_error != next.playback_error && next.playback_error != nil)
+        if boundary || commandFailed || trackChanged { seek.cancelConfirmation() }
+        if boundary || commandFailed { volume.cancelConfirmation() }
         let transportChanged = trackChanged || state.playbackDisplay.action != next.playbackDisplay.action || state.loading != next.loading || state.shuffle != next.shuffle
+        let playerChanged = transportChanged || state.canPlay != next.canPlay || state.track != next.track || state.source != next.source ||
+            state.playback_phase != next.playback_phase || state.playing != next.playing
+        let positionChanged = state.position != next.position || state.duration != next.duration
+        let volumeChanged = state.volume != next.volume
         let rowAvailabilityChanged = state.adding != next.adding || state.account_checking != next.account_checking || state.signed_in != next.signed_in
         let hasAudioChanged = (state.track != nil || state.loading) != (next.track != nil || next.loading)
         if trackChanged || (state.loading && !next.loading) || next.error != nil || next.setup_error != nil { pendingSong = nil }
         if boundary {
             accountGeneration += 1; browserError = nil
+            seekSongID = nil
             searchWork?.cancel(); searchWork = nil; searchPending = false
             pages.removeAll(); history.removeAll(); location = .library(libraryIndex)
             if isViewLoaded { search.stringValue = "" }
@@ -473,7 +489,7 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         }
         if !next.signed_in { pages.removeAll() }
         if connected { showingAccount = false; browserError = nil }
-        if next.volume > 0 { lastAudibleVolume = next.volume }
+        if !visible, next.volume > 0 { lastAudibleVolume = next.volume }
         if next.notice != state.notice {
             noticeWork?.cancel()
             if let notice = next.notice, !next.adding, next.error == nil, next.setup_error == nil, next.playback_error == nil {
@@ -493,9 +509,13 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
             pages = next.signed_in && browserExpanded ? Dictionary(uniqueKeysWithValues: updates.map { ($0.key, $0) }) : [:]
             browserDirty = true
         }
-        browserDirty = browserDirty || boundary || chromeChanged || trackChanged || hasAudioChanged
+        browserDirty = browserDirty || boundary || chromeChanged || hasAudioChanged
         if visible {
-            render()
+            if browserDirty || playerChanged { render() }
+            else {
+                if positionChanged { renderPosition() }
+                if volumeChanged { renderReportedVolume() }
+            }
             if transportChanged || rowAvailabilityChanged { updateVisibleRows() }
         }
 
@@ -518,29 +538,53 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         sourceLabel.isHidden = sourceLabel.stringValue.isEmpty
         sourceSeparator.isHidden = playbackStatus.isHidden || sourceLabel.isHidden
         playButton.setSymbol(display.action.symbol, display.action.title)
-        playButton.isEnabled = state.track != nil || state.loading
+        playButton.isEnabled = state.canPlay
         previousButton.isEnabled = state.track != nil && !state.account_checking
         nextButton.isEnabled = state.track != nil && !state.account_checking
-        shuffleButton.isOn = state.shuffle; shuffleButton.setAccessibilityValue(state.shuffle ? 1 : 0)
+        shuffleButton.isOn = state.shuffle
         // The global mode is available before selecting any collection.
         shuffleButton.isEnabled = state.signed_in && !state.account_checking
         addButton.isEnabled = state.signed_in && state.track != nil && !state.loading && !state.adding
         addButton.setSymbol("plus", state.adding ? "Adding…" : "Add to playlist")
-        seek.isEnabled = state.track != nil && state.duration > 0 && !state.loading
-        if !seek.editing { seek.maxValue = max(1, state.duration); seek.doubleValue = state.position }
-        if !volume.editing { volume.doubleValue = state.volume }
-        if !seek.editing { renderTimes(state.position) }
+        renderPosition()
         busy(playbackSpinner, state.loading)
-        renderVolume(volume.doubleValue)
+        renderReportedVolume()
         if browserDirty || renderedLocation != location.identity { renderBrowser() }
     }
     private func renderVolume(_ value: Double) {
         muteButton.setSymbol(VolumeSymbol.name(percent: value), value == 0 ? "Unmute" : "Mute")
-        volume.toolTip = "Volume \(Int(value.rounded()))%"
+        let label = "Volume \(Int(value.rounded()))%"
+        if volume.toolTip != label { volume.toolTip = label }
+    }
+    private func renderReportedVolume() {
+        if volume.accepts(state.volume) {
+            volume.doubleValue = state.volume
+            if state.volume > 0 { lastAudibleVolume = state.volume }
+            renderVolume(state.volume)
+        }
+    }
+    private func renderPosition() {
+        seek.isEnabled = state.track != nil && state.duration > 0 && !state.loading
+        guard seek.accepts(state.position, tolerance: 1) else { return }
+        seek.maxValue = max(1, state.duration)
+        seek.doubleValue = state.position
+        renderTimes(state.position)
     }
     private func renderTimes(_ position: Double) {
-        setText(elapsed, timeLabel(position)); setText(remaining, "−" + timeLabel(max(0, state.duration - position)))
-        let value = state.duration > 0 ? "\(elapsed.stringValue) of \(timeLabel(state.duration))" : elapsed.stringValue
+        let duration = seek.editing ? seek.maxValue : state.duration
+        let total = timeLabel(duration)
+        // Both endpoints can reach the full duration. Reserve that width once
+        // so crossing an hour cannot move the slider underneath a drag.
+        if timeLabelLength != total.count {
+            let measure = NSTextField(labelWithString: total)
+            measure.font = elapsed.font
+            elapsedWidth.constant = max(31, ceil(measure.intrinsicContentSize.width))
+            measure.stringValue = "−" + total
+            remainingWidth.constant = max(35, ceil(measure.intrinsicContentSize.width))
+            timeLabelLength = total.count
+        }
+        setText(elapsed, timeLabel(position)); setText(remaining, "−" + timeLabel(max(0, duration - position)))
+        let value = duration > 0 ? "\(elapsed.stringValue) of \(total)" : elapsed.stringValue
         if seek.accessibilityValueDescription() != value { seek.setAccessibilityValueDescription(value) }
     }
     private func renderBrowser() {
@@ -563,7 +607,8 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         accountButton.isHidden = !state.signed_in
         accountButton.isOn = showingAccount
         accountButton.setSymbol(showingAccount ? "music.note.list" : "person.crop.circle", showingAccount ? "Back to library" : "Account · \(state.account)")
-        let newRows = state.signed_in && browserExpanded ? (page?.rows ?? []).filter { location.song == nil || $0.editable != nil } : []
+        let pageRows = state.signed_in && browserExpanded ? page?.rows ?? [] : []
+        let newRows = location.song == nil ? pageRows : pageRows.filter { $0.editable != nil }
         let moved = renderedLocation != location.identity
         if (moved && browserExpanded) || newRows != rows {
             let selected = table.selectedRow >= 0 && table.selectedRow < rows.count ? rows[table.selectedRow].identity : nil
@@ -703,7 +748,8 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         cell.configure(row, adding: location.song != nil, current: row.video != nil && row.video == state.track?.id,
             action: state.playbackDisplay.action, loading: state.loading, enabled: state.signed_in && !state.account_checking && !state.adding, shuffled: state.shuffle)
         let generation = accountGeneration
-        cell.playAction = { [weak self] in self?.performRowAction(row, operation: "play", generation: generation) }
+        let operation = rowPlayOperation(row)
+        cell.playAction = { [weak self] in self?.performRowAction(row, operation: operation, generation: generation) }
         cell.addAction = { [weak self] in self?.performRowAction(row, operation: "add", generation: generation) }
     }
     private func loadCurrent(force: Bool = false) {
@@ -780,31 +826,65 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         }
     }
     @objc func toggle(_ sender: Any?) { send(["op": "transport", "action": "toggle"]) }
+    @objc private func performPlaybackAction(_ sender: Any?) {
+        let action = state.playbackDisplay.action == .play ? "play" : "pause"
+        send(["op": "transport", "action": action])
+    }
     @objc func previous(_ sender: Any?) { send(["op": "transport", "action": "previous"]) }
     @objc func next(_ sender: Any?) { send(["op": "transport", "action": "next"]) }
     @objc func shuffle(_ sender: Any?) { send(["op": "shuffle"]) }
     @objc func mute(_ sender: Any?) {
-        let value: Double = state.volume == 0 ? lastAudibleVolume : 0
-        send(["op": "volume", "value": value])
+        let current = volume.doubleValue
+        if current > 0 { lastAudibleVolume = current }
+        volume.doubleValue = current > 0 ? 0 : lastAudibleVolume
+        volumeChanged(volume)
     }
     @objc func seekChanged(_ sender: NSSlider) {
         renderTimes(sender.doubleValue)
-        if !seek.editing {
-            let value = sender.doubleValue
-            send(["op": "seek", "value": value])
-            sender.doubleValue = value; renderTimes(value)
+        if !seek.editing, let video = state.track?.id {
+            sendSeek(sender.doubleValue, video: video)
         }
     }
     private func commitSeek() {
-        if seekSongID == state.track?.id, state.track != nil, !state.loading { send(["op": "seek", "value": seek.doubleValue]) }
-        else { seek.maxValue = max(1, state.duration); seek.doubleValue = state.position; renderTimes(state.position) }
+        if let video = seekSongID, video == state.track?.id, !state.loading { sendSeek(seek.doubleValue, video: video) }
+        else { renderPosition() }
         seekSongID = nil
     }
+    private func sendSeek(_ value: Double, video: String) {
+        seek.expect(value) { [weak self] in self?.renderPosition() }
+        send(["op": "seek", "value": value, "video": video])
+    }
     @objc func volumeChanged(_ sender: NSSlider) {
+        guard visible else { return }
         let value = sender.doubleValue.rounded()
         renderVolume(value)
-        guard !volume.editing || lastSentVolume != value else { return }
-        lastSentVolume = value; send(["op": "volume", "value": value])
+        if !volume.editing {
+            volume.expect(value) { [weak self] in self?.renderReportedVolume() }
+            sendVolume(value)
+        } else { sendDragVolume() }
+    }
+    private func sendDragVolume() {
+        let value = volume.doubleValue.rounded()
+        guard volumeTimer == nil, value != lastSentVolume else { return }
+        sendVolume(value)
+        let timer = Timer(timeInterval: 0.05, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            self.volumeTimer = nil
+            self.sendDragVolume()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        volumeTimer = timer
+    }
+    private func endVolumeDrag() {
+        volumeTimer?.invalidate(); volumeTimer = nil
+        let value = volume.doubleValue.rounded()
+        guard visible, lastSentVolume != nil || value != state.volume else { return }
+        volume.expect(value) { [weak self] in self?.renderReportedVolume() }
+        if lastSentVolume != value { sendVolume(value) }
+    }
+    private func sendVolume(_ value: Double) {
+        lastSentVolume = value
+        send(["op": "volume", "value": value])
     }
     @objc func dismissMessage(_ sender: Any?) { send(["op": "dismiss"]) }
     @objc func reconnect(_ sender: Any?) { guard !state.account_checking else { return }; browserError = nil; send(["op": "reconnect"]) }
@@ -825,12 +905,16 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
             send(["op": "add", "playlist": playlist, "video": song.id]); back(nil)
         } else if let target = row.browse, let destination = Location.from(target, title: row.title) {
             navigate(destination)
-        } else if let target = row.play {
-            play(row, target: target)
+        } else if row.play != nil {
+            performRowAction(row, operation: rowPlayOperation(row), generation: accountGeneration)
         }
     }
+    private func rowPlayOperation(_ row: Row) -> String {
+        guard let video = row.video, video == state.track?.id else { return "play" }
+        return state.playbackDisplay.action == .play ? "resume" : "pause"
+    }
     private func play(_ row: Row, target: String) {
-        if row.video != nil && row.video == state.track?.id { toggle(nil) }
+        if let video = row.video, video == state.track?.id { send(["op": "transport", "action": "play", "video": video]) }
         else {
             if let id = row.video { pendingSong = Song(id: id, title: row.title, artist: row.subtitle) }
             let source = row.browse != nil ? row.title : (pages[location.key]?.title.isEmpty == false ? pages[location.key]!.title : location.title)
@@ -841,6 +925,9 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         guard generation == accountGeneration, state.signed_in, !state.account_checking, !state.adding else { return }
         switch operation {
         case "play": if let target = row.play { play(row, target: target) }
+        case "pause", "resume":
+            guard let video = row.video, video == state.track?.id else { return }
+            send(["op": "transport", "action": operation == "resume" ? "play" : "pause", "video": video])
         case "add": if let id = row.video { beginAdding(Song(id: id, title: row.title, artist: row.subtitle)) }
         case "open": if let target = row.browse, let destination = Location.from(target, title: row.title) { navigate(destination) }
         default: break
@@ -851,7 +938,7 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         let row = rows[index], menu = NSMenu()
         menu.autoenablesItems = false
         var choices: [(String, String)] = []
-        if row.play != nil { choices.append((row.video != nil && row.video == state.track?.id ? state.playbackDisplay.action.title : (state.shuffle && row.browse != nil ? "Shuffle" : "Play"), "play")) }
+        if row.play != nil { choices.append((row.video != nil && row.video == state.track?.id ? state.playbackDisplay.action.title : (state.shuffle && row.browse != nil ? "Shuffle" : "Play"), rowPlayOperation(row))) }
         if row.browse != nil { choices.append(("Open", "open")) }
         if row.video != nil { choices.append(("Add to playlist…", "add")) }
         for (title, operation) in choices {
