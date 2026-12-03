@@ -11,9 +11,9 @@ final class TestAPI: PlayerAPI {
 }
 
 /// Keep assertion failures readable in optimized native builds.
-private func verify(_ condition: @autoclosure () -> Bool, _ message: String = "Assertion failed", line: UInt = #line) {
+func verify(_ condition: @autoclosure () -> Bool, _ message: String = "Assertion failed", file: StaticString = #fileID, line: UInt = #line) {
     guard condition() else {
-        fputs("Native check failed at SelfTest.swift:\(line): \(message)\n", stderr)
+        fputs("Native check failed at \(file):\(line): \(message)\n", stderr)
         exit(1)
     }
 }
@@ -89,7 +89,7 @@ func selfTest() {
     let panel = controller.panel!
     let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: PlayerPanel.width, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
     panel.sizeChanged = { [weak window] size in window?.setContentSize(size) }
-    window.contentView = panel.view; window.appearance = NSAppearance(named: .darkAqua)
+    window.contentView = panel.view
     app.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
     let keyDeadline = Date().addingTimeInterval(3)
     // The test runs before app.run(). Dispatch the WindowServer activation
@@ -167,11 +167,11 @@ func selfTest() {
     verify(collectionHeight == playerLibraryHeight, "collection navigation must replace the sections row instead of adding another row")
     verify(!panel.sections.isHidden && !panel.pagePlay.isHidden, "collection navigation at \(panel.location.key): sectionsHidden=\(panel.sections.isHidden), playHidden=\(panel.pagePlay.isHidden), pageHasPlay=\(panel.pages[panel.location.key]?.play != nil)")
     panel.back(nil); api.state.pages = [fixture]; controller.refresh()
-    verify(panel.makeMoreMenu().items.first?.state == .on)
+    verify(panel.makeMoreMenu().item(withTitle: "Volume normalization")?.state == .on)
     panel.toggleNormalization(nil)
     verify(api.last("normalize")?["enabled"] as? Bool == false)
     api.state.normalize = false; controller.refresh()
-    verify(panel.makeMoreMenu().items.first?.state == .off)
+    verify(panel.makeMoreMenu().item(withTitle: "Volume normalization")?.state == .off)
     api.state.normalize = true; controller.refresh()
     panel.shuffleButton.performClick(nil)
     verify(api.last("shuffle") != nil)
@@ -455,12 +455,24 @@ func selfTest() {
 
     // Capture only synthetic views when the caller provides a directory.
     if let directory = ProcessInfo.processInfo.environment["YTFAST_UI_CAPTURE_DIR"] {
+        let originalAppearance = app.appearance
+        defer { app.appearance = originalAppearance }
         func capture(_ name: String, appearance: NSAppearance.Name) {
-            window.appearance = NSAppearance(named: appearance)
-            panel.view.layoutSubtreeIfNeeded(); window.displayIfNeeded()
+            app.appearance = NSAppearance(named: appearance)
             RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+            verify(panel.view.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == appearance, "wrong fixture appearance in \(name)")
+            panel.view.layoutSubtreeIfNeeded(); window.displayIfNeeded()
             guard let bitmap = panel.view.bitmapImageRepForCachingDisplay(in: panel.view.bounds) else { preconditionFailure("native capture unavailable") }
             panel.view.cacheDisplay(in: panel.view.bounds, to: bitmap)
+            // A cached view omits the popover material that WindowServer composites.
+            if !panel.view.isOpaque, let context = NSGraphicsContext(bitmapImageRep: bitmap)?.cgContext {
+                panel.view.effectiveAppearance.performAsCurrentDrawingAppearance {
+                    context.setBlendMode(.destinationOver)
+                    context.setFillColor(NativeTheme.base.cgColor)
+                    context.fill(CGRect(x: 0, y: 0, width: bitmap.pixelsWide, height: bitmap.pixelsHigh))
+                    context.flush()
+                }
+            }
             guard let data = bitmap.representation(using: .png, properties: [:]) else { preconditionFailure("native PNG unavailable") }
             try! data.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name))
         }

@@ -4,7 +4,7 @@
 
 [Build from source](#build-from-source) · [Connect YouTube Music](#connect-youtube-music) · [Verified state](docs/CURRENT.md) · [CI checks](https://github.com/Xon333/ytfast-macos/actions/workflows/ci.yml)
 
-![Compact YTfast menu-bar player with sample music](docs/screenshots/menu-bar-current.png)
+![Compact YTfast menu-bar player with sample music](docs/evidence/system-glass-compact.png)
 
 ## Use
 
@@ -12,7 +12,7 @@ The compact player shows the song, collection and playback state. During recover
 
 **Shuffle On / Off** controls the current queue and future collections. It preserves the current song; a collection's Play action becomes Shuffle when enabled and starts at a random loaded song. Explicitly selecting a song still starts that song. Turn shuffle off to restore the collection's order. The mode is available before choosing music.
 
-OLED-black surfaces use [Oxocarbon](https://github.com/nyoom-engineering/oxocarbon.nvim)'s neutral, pink and green tokens, with no blue accents. Play/Pause stays circular. Codec, bitrate and available Premium metadata are in **More (⋯)**, not the player card. CI captures use synthetic music data.
+Choose **More (⋯) → Theme** to switch between **System Glass**, **OLED Dark**, **Graphite**, **Paper Light**, and **High Contrast**. System Glass follows the Mac’s appearance and accent color. YTfast remembers your choice the next time it opens. The More menu also shows the codec, bitrate, and available Premium metadata.
 
 Press **Space** to activate the focused button, including **Connect**. In the compact player, focus starts on Play/Pause when available. **⌘F** opens Search, **⌘R** refreshes the expanded view, **Return** activates the selected row, and **Esc** goes back or closes the player. **⌘Q** quits.
 

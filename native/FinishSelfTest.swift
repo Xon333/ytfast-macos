@@ -11,8 +11,13 @@ func finishSelfTest() {
     api.state.account = "Fixture"; api.state.profile = "fixture"
     api.state.track = Song(id: "abcdefghijk", title: "Fixture track", artist: "Fixture artist")
     api.state.playing = true
-    api.state.pages = [Page(key: playlistKey, target: browseTarget(playlistID), title: "Playlists", rows: [], loading: false, more: false)]
-    let controller = MenuApp(api: api, testing: true)
+    let rows = (1...4).map { Row(title: "Playlist \($0)", subtitle: "Fixture", browse: browseTarget("VLPL\($0)")) }
+    api.state.pages = [Page(key: playlistKey, target: browseTarget(playlistID), title: "Playlists", rows: rows, loading: false, more: false)]
+    let suite = "io.github.xon333.ytfast.self-test.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set("unknown-preset", forKey: "nativeTheme")
+    let controller = MenuApp(api: api, testing: true, defaults: defaults)
     controller.setup(); controller.refresh()
     let panel = controller.panel!
     precondition(controller.popover.behavior == .applicationDefined, "status toggle must have one dismissal owner")
@@ -67,14 +72,113 @@ func finishSelfTest() {
     precondition(!controller.popover.isShown, "Space change must close the panel")
     controller.showPopover(); panel.escape()
     precondition(!controller.popover.isShown && controller.dismissal.activeObserverCount == 0, "Escape must close and clean up")
-    let lightHost = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
-    lightHost.appearance = NSAppearance(named: .aqua)
-    lightHost.contentView = panel.view
-    precondition(panel.view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua, "product must stay dark under a light host")
-    precondition(panel.seek.trackFillColor == NativeTheme.accent && panel.volume.trackFillColor == NativeTheme.accent)
-    precondition(panel.playButton.baseColor == NativeTheme.base, "primary glyph must contrast with the Oxocarbon accent")
-    lightHost.contentView = nil; lightHost.orderOut(nil)
+    verifyThemes(controller, api: api, suite: suite)
     controller.dismissal.stop()
     NSStatusBar.system.removeStatusItem(controller.status)
-    fputs("Native finish checks: PASS (20 anchor-order cycles; inside/child/outside/activation/Space/Escape; observer cleanup; dark appearance)\n", stderr)
+    fputs("Native finish checks: PASS (20 anchor-order cycles, dismissal routes, observer cleanup, five theme menu actions, saved theme, light/dark chrome and contrast)\n", stderr)
+}
+
+private func verifyThemes(_ controller: MenuApp, api: TestAPI, suite: String) {
+    let panel = controller.panel!
+    func themeMenu() -> NSMenu { panel.makeMoreMenu().item(withTitle: "Theme")!.submenu! }
+    func checked(_ preset: ThemePreset) -> Bool {
+        themeMenu().items.filter { $0.state == .on }.map(\.title) == [preset.title]
+    }
+    func select(_ preset: ThemePreset) {
+        let menu = themeMenu()
+        menu.performActionForItem(at: menu.indexOfItem(withTitle: preset.title))
+    }
+    func verifySize(height: CGFloat) {
+        panel.view.window?.contentView?.layoutSubtreeIfNeeded()
+        let expected = NSSize(width: 360, height: height)
+        let safe = panel.view.safeAreaRect.size
+        verify(panel.preferredContentSize == expected && safe == expected,
+            "\(NativeTheme.current.title) expected \(expected), requested \(panel.preferredContentSize), visible safe area \(safe)")
+    }
+
+    verify(checked(.systemGlass), "an unknown saved theme must fall back to System Glass")
+    verify(themeMenu().items.map(\.title) == ["System Glass", "OLED Dark", "Graphite", "Paper Light", "High Contrast"])
+    let app = NSApplication.shared
+    let originalAppearance = app.appearance
+    defer { app.appearance = originalAppearance }
+    controller.showPopover()
+    verify(controller.popover.isShown)
+    for preset in ThemePreset.allCases {
+        select(preset)
+        verifySize(height: 196)
+    }
+    panel.navigate(.library(0), remember: false)
+    panel.view.layoutSubtreeIfNeeded()
+    panel.table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+    let reloaded = panel.reloadCount, sent = api.sent.count
+    let linear = NSColorSpace(cgColorSpace: CGColorSpace(name: CGColorSpace.linearSRGB)!)!
+    func luminance(_ color: NSColor) -> CGFloat {
+        var value: CGFloat = 0
+        panel.view.effectiveAppearance.performAsCurrentDrawingAppearance {
+            let rgb = color.usingColorSpace(linear)!
+            value = 0.2126 * rgb.redComponent + 0.7152 * rgb.greenComponent + 0.0722 * rgb.blueComponent
+        }
+        return value
+    }
+    func contrast(_ a: NSColor, _ b: NSColor) -> CGFloat {
+        let x = luminance(a), y = luminance(b)
+        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+    }
+    let defaults = UserDefaults(suiteName: suite)!
+    // Choose System Glass after a fixed preset to resume following the app.
+    for preset: ThemePreset in [.oledDark, .graphite, .paperLight, .systemGlass, .highContrast] {
+        select(preset)
+        verify(checked(preset) && defaults.string(forKey: "nativeTheme") == preset.rawValue, "theme selection must save and check \(preset.title)")
+        let glass = preset == .systemGlass || preset == .graphite
+        verify(panel.view.isOpaque == (!glass || NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency))
+        for appearance: NSAppearance.Name in [.aqua, .darkAqua] {
+            app.appearance = NSAppearance(named: appearance)
+            let expected: NSAppearance.Name
+            switch preset {
+            case .systemGlass, .highContrast: expected = appearance
+            case .oledDark, .graphite: expected = .darkAqua
+            case .paperLight: expected = .aqua
+            }
+            let names: [NSAppearance.Name] = [.aqua, .darkAqua]
+            func matches() -> Bool {
+                panel.view.effectiveAppearance.bestMatch(from: names) == expected &&
+                    controller.popover.effectiveAppearance.bestMatch(from: names) == expected
+            }
+            // The shipping observer can receive the appearance change on the next AppKit turn.
+            let deadline = Date().addingTimeInterval(1)
+            while !matches(), Date() < deadline {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+            }
+            verify(matches(), "\(preset.title) under \(appearance) expected \(expected), panel \(panel.view.effectiveAppearance.name), popover \(controller.popover.effectiveAppearance.name)")
+            panel.view.effectiveAppearance.performAsCurrentDrawingAppearance {
+                let expectedTint = NativeTheme.accent.usingColorSpace(.sRGB)!.cgColor.components!
+                for slider in [panel.seek, panel.volume] {
+                    guard let tint = slider.trackFillColor, tint.type == .componentBased,
+                          let rgba = tint.usingColorSpace(.sRGB)?.cgColor.components else {
+                        verify(false, "slider needs a concrete tint in \(preset.title)"); return
+                    }
+                    verify(rgba.count == 4 && zip(rgba, expectedTint).allSatisfy { abs($0 - $1) < 0.001 },
+                        "slider tint \(rgba) must match \(expectedTint) in \(preset.title)")
+                }
+            }
+            if preset == .highContrast || preset == .oledDark {
+                verify(contrast(panel.titleLabel.textColor!, NativeTheme.base) >= 7, "low title contrast in \(preset.title)")
+                verify(contrast(panel.playButton.baseColor, NativeTheme.accent) >= 4.5, "low transport contrast in \(preset.title)")
+            }
+        }
+        verify(panel.playButton.baseColor == NativeTheme.onAccent)
+        verify(panel.browserExpanded && panel.location.key == playlistKey && panel.table.selectedRow == 1 && panel.reloadCount == reloaded)
+        verifySize(height: 418)
+    }
+    verify(api.sent.count == sent, "theme changes must keep the active library and playback session")
+    verify(controller.popover.isShown)
+    controller.popover.performClose(nil)
+
+    // Model a fresh process, with only the saved defaults surviving launch.
+    NativeTheme.current = .systemGlass
+    let restored = MenuApp(api: api, testing: true, defaults: UserDefaults(suiteName: suite)!)
+    restored.setup()
+    let restoredMenu = restored.panel.makeMoreMenu().item(withTitle: "Theme")!.submenu!
+    verify(restoredMenu.item(withTitle: ThemePreset.highContrast.title)?.state == .on, "new controller must restore the saved theme")
+    NSStatusBar.system.removeStatusItem(restored.status)
 }

@@ -1,6 +1,6 @@
 # Current state
 
-**Packaged runtime correction:** 0.5.1 · **Preserved UI evidence:** 0.5.0, compact OLED player
+The M1 Pro theme checks below use the native 0.5.1 player. Earlier package and playback measurements retain their original scope.
 
 [Implementation and merge record](https://github.com/Xon333/ytfast-macos/pull/7) · [Architecture](MACOS.md) · [Measured audio correction](https://github.com/Xon333/ytfast-macos/pull/6)
 
@@ -11,6 +11,12 @@ On Linux with mpv 0.42.0 and null audio output, the worker played a generated 90
 On M1 Pro, the isolated AppKit recovery candidate played synthetic audio through mpv 0.42.0. Playing and paused child exits preserved the selected recording and offset. A fresh stream resumed playback, a second rapid exit waited for Play, and later Next and Pause commands took precedence over recovery. The candidate mpv process had an active 48 kHz route to the unmuted built-in speakers before and after the interruption. The decoded tone measured about −23 dBFS RMS. Acoustic continuity, a live YouTube interruption, physical device changes and system sleep/wake still need separate checks.
 
 The menu-core tests also cover terminal failure with the queue parked, late autoplay replies, recovery phase changes and bounded tool diagnosis.
+
+## Native theme checks
+
+On M1 Pro running macOS 27.2.1, the native status-item popover showed a synthetic song and four playlists. The usable area measured 360 × 196 points when compact and 360 × 418 with the playlists open. WindowServer captures include the arrow and use the same fixture backdrop for the base and all five presets. [Compact comparison](evidence/themes-compact.png) · [Expanded comparison](evidence/themes-expanded.png)
+
+The native fixture switched presets through the More submenu while preserving the selected row. System Glass and High Contrast followed light and dark appearance changes while the popover was open. A second fixture process restored the Paper Light choice saved by the first. [System Glass in light and dark](evidence/system-glass-compact.png)
 
 ## Native player checks
 
@@ -42,9 +48,9 @@ Playback used AVFoundation, 48 kHz stereo Opus, float output and approximately 5
 
 The 360-point player opens at **196 points high** in the connected fixture. Search, Playlists, Liked and Albums expand on demand and collapse on dismissal. The current song/collection remains in the player; codec/bitrate metadata is in More. The Play/Pause fill is a true circle. Visible Shuffle On/Off governs current and future queues, preserves the current song, and changes collection Play into Shuffle. Explicit song selections stay exact; existing queue shuffle/unshuffle is reused.
 
-The root is opaque black. Exact non-blue Oxocarbon tokens supply neutral surfaces, pink accents and green active shuffle; Mino-derived controls and MacControlCenterUI volume symbols remain. The bundled notices were checked. No runtime framework or package was added. Exact reuse → adaptation → rebuild last remains repository-wide guidance in AGENTS.md.
+OLED Dark retains the original black root and Oxocarbon accents. The current player also offers the native glass, graphite, paper and high-contrast appearances. All five use the existing AppKit controls and bundled notices.
 
-Only the expanded page crosses the Rust/Swift bridge. Closing releases its native page/row copies; the bounded Rust cache remains. There is no eager hidden-library request or hidden visual-effect material. App-local text assistance is disabled where supported, without changing host settings. Queue fetching begins before old-player cleanup, redundant Stop is avoided, and cold successor resolution waits for current load acceptance. Source-quality selection, account isolation and audio-buffer bounds are retained.
+Only the expanded page crosses the Rust/Swift bridge. Closing releases its native page/row copies; the bounded Rust cache remains. Only opening a library requests its page. App-local text assistance is disabled where supported, without changing host settings. Queue fetching begins before old-player cleanup, redundant Stop is avoided, and cold successor resolution waits for current load acceptance. Source-quality selection, account isolation and audio-buffer bounds are retained.
 
 ## Preserved 0.5.0 package and verification
 

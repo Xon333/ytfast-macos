@@ -1,5 +1,9 @@
 import AppKit
 
+private extension NSView {
+    var outlineWidth: CGFloat { NativeTheme.strongEdges ? 1 : 1 / (window?.backingScaleFactor ?? 1) }
+}
+
 /// Small native controls with consistent hit areas and explicit hover/on states.
 /// No animation clock or per-row backing layers are required.
 final class SymbolButton: MenuActionButton {
@@ -9,7 +13,7 @@ final class SymbolButton: MenuActionButton {
     var isOn = false {
         didSet {
             if oldValue != isOn {
-                baseColor = primary ? NativeTheme.base : (isOn ? NativeTheme.accent : NativeTheme.text)
+                baseColor = primary ? NativeTheme.onAccent : (isOn ? NativeTheme.accent : NativeTheme.text)
                 hoverColor = baseColor
                 needsDisplay = true
             }
@@ -32,7 +36,7 @@ final class SymbolButton: MenuActionButton {
             widthAnchor.constraint(equalToConstant: size),
             heightAnchor.constraint(equalToConstant: size)
         ])
-        baseColor = primary ? NativeTheme.base : NativeTheme.text
+        baseColor = primary ? NativeTheme.onAccent : NativeTheme.text
         hoverColor = baseColor
         setSymbol(symbol, label)
     }
@@ -47,12 +51,10 @@ final class SymbolButton: MenuActionButton {
         if toolTip != label { toolTip = label; setAccessibilityLabel(label) }
     }
     override func draw(_ dirtyRect: NSRect) {
-        let pressed = cell?.isHighlighted == true
-        if primary || isOn || (isEnabled && (isHovered || pressed)) {
-            let fill = primary || isOn ? NativeTheme.accent : NativeTheme.text
-            fill.withAlphaComponent(primary ? (isEnabled ? (pressed ? 0.75 : 1) : 0.3) : (pressed ? 0.24 : (isOn ? 0.15 : 0.07))).setFill()
-            if primary { NSBezierPath(ovalIn: circleBounds).fill() }
-            else { NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 7, yRadius: 7).fill() }
+        if primary {
+            drawPrimaryBackground()
+        } else {
+            drawActionBackground(selectedColor: isOn ? NativeTheme.accent : nil)
         }
         super.draw(dirtyRect)
     }
@@ -60,11 +62,7 @@ final class SymbolButton: MenuActionButton {
         let side = max(0, min(bounds.width, bounds.height) - 2)
         return NSRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side)
     }
-    override func drawFocusRingMask() {
-        if primary { NSBezierPath(ovalIn: circleBounds).fill() }
-        else { NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 7, yRadius: 7).fill() }
-    }
-    override var focusRingMaskBounds: NSRect { bounds }
+    override var buttonShape: NSBezierPath { primary ? NSBezierPath(ovalIn: circleBounds) : super.buttonShape }
 }
 
 /// The existing Mino-derived action button with a visible On/Off label. Native
@@ -72,6 +70,7 @@ final class SymbolButton: MenuActionButton {
 final class ShuffleButton: MenuActionButton {
     var isOn = false {
         didSet {
+            guard oldValue != isOn else { return }
             title = isOn ? "Shuffle On" : "Shuffle Off"
             baseColor = isOn ? NativeTheme.success : NativeTheme.secondary
             hoverColor = NativeTheme.text
@@ -87,17 +86,14 @@ final class ShuffleButton: MenuActionButton {
         font = .systemFont(ofSize: 11, weight: .medium)
         title = "Shuffle Off"; baseColor = NativeTheme.secondary; hoverColor = NativeTheme.text
         focusRingType = .exterior; setAccessibilityRole(.checkBox)
-        setAccessibilityLabel("Shuffle")
+        setAccessibilityLabel("Shuffle"); setAccessibilityValue(0)
         toolTip = "Shuffle the current queue and future collections; keep the current song."
         translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: 94), heightAnchor.constraint(equalToConstant: 28)])
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
     override func draw(_ dirtyRect: NSRect) {
-        if isOn || (isEnabled && (isHovered || cell?.isHighlighted == true)) {
-            (isOn ? NativeTheme.success.withAlphaComponent(0.16) : NativeTheme.hover).setFill()
-            NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 7, yRadius: 7).fill()
-        }
+        drawActionBackground(selectedColor: isOn ? NativeTheme.success : nil)
         super.draw(dirtyRect)
     }
 }
@@ -106,16 +102,17 @@ final class ShuffleButton: MenuActionButton {
 /// extra per-control layers, or animation tasks are needed.
 final class ControlCard: NSStackView {
     override func draw(_ dirtyRect: NSRect) {
-        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 12, yRadius: 12)
+        let line = outlineWidth
+        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: line / 2, dy: line / 2), xRadius: 12, yRadius: 12)
         NativeTheme.surface.setFill(); shape.fill()
-        NativeTheme.border.setStroke(); shape.lineWidth = 1; shape.stroke()
+        NativeTheme.border.setStroke(); shape.lineWidth = line; shape.stroke()
         super.draw(dirtyRect)
     }
 }
 
 /// A clear primary action in the connection view, with native button input
 /// and accessibility. Drawing the fill avoids platform-dependent bezel tinting.
-final class ConnectButton: NSButton {
+final class ConnectButton: MenuActionButton {
     init() {
         super.init(frame: .zero)
         title = "Connect"; isBordered = false
@@ -131,23 +128,14 @@ final class ConnectButton: NSButton {
         NSSize(width: max(100, super.intrinsicContentSize.width + 20), height: 28)
     }
     override func draw(_ dirtyRect: NSRect) {
-        let pressed = cell?.isHighlighted == true
-        // Preserve the disabled surface alpha; replacing it with 1 makes
-        // white-on-white text on the OLED palette's neutral border colour.
-        let fill = isEnabled ? NativeTheme.accent.withAlphaComponent(pressed ? 0.75 : 1) : NativeTheme.border
-        fill.setFill()
-        NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6).fill()
+        drawPrimaryBackground()
         let text = NSAttributedString(string: title, attributes: [
             .font: font ?? NSFont.systemFont(ofSize: 12, weight: .semibold),
-            .foregroundColor: isEnabled ? NativeTheme.base : NativeTheme.secondary
+            .foregroundColor: isEnabled ? NativeTheme.onAccent : NativeTheme.secondary
         ])
         let size = text.size()
         text.draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2))
     }
-    override func drawFocusRingMask() {
-        NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6).fill()
-    }
-    override var focusRingMaskBounds: NSRect { bounds }
 }
 
 /// mpv can deliver updates inside AppKit's mouse-tracking loop. Keep the thumb
@@ -233,8 +221,12 @@ final class MusicRowView: NSTableRowView {
         }
     }
     override func drawSelection(in dirtyRect: NSRect) {
-        NativeTheme.accent.withAlphaComponent(isEmphasized ? 0.2 : 0.12).setFill()
-        NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 1), xRadius: 6, yRadius: 6).fill()
+        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 1), xRadius: 6, yRadius: 6)
+        NativeTheme.accent.withAlphaComponent(isEmphasized ? 0.15 : 0.09).setFill()
+        shape.fill()
+        NativeTheme.accent.withAlphaComponent(NativeTheme.strongEdges ? 1 : (isEmphasized ? 0.5 : 0.25)).setStroke()
+        shape.lineWidth = outlineWidth
+        shape.stroke()
     }
 }
 
