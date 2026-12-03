@@ -3,6 +3,7 @@
 #include <CoreGraphics/CoreGraphics.h>
 #include <inttypes.h>
 #include <libproc.h>
+#include <mach/mach_time.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -73,8 +74,13 @@ int main(int argc, char **argv) {
     } else if (strcmp(argv[1], "counters") == 0) {
         struct rusage_info_v2 info;
         if (proc_pid_rusage(pid, RUSAGE_INFO_V2, (rusage_info_t *)&info)) return 3;
-        printf("{\"cpu_ns\":%" PRIu64 ",\"intr_wakeups\":%" PRIu64 ",\"idle_wakeups\":%" PRIu64 "}\n",
-               info.ri_user_time + info.ri_system_time, info.ri_interrupt_wkups, info.ri_pkg_idle_wkups);
+        mach_timebase_info_data_t timebase;
+        if (mach_timebase_info(&timebase) != KERN_SUCCESS || !timebase.denom) return 4;
+        uint64_t ticks = info.ri_user_time + info.ri_system_time;
+        uint64_t nanoseconds = (__uint128_t)ticks * timebase.numer / timebase.denom;
+        printf("{\"cpu_ticks\":%" PRIu64 ",\"cpu_ns\":%" PRIu64 ",\"intr_wakeups\":%" PRIu64
+               ",\"idle_wakeups\":%" PRIu64 "}\n",
+               ticks, nanoseconds, info.ri_interrupt_wkups, info.ri_pkg_idle_wkups);
     } else {
         return 2;
     }

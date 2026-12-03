@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="424" viewBox="0 0 1040 424" role="img" aria-labelledby="chart-title chart-desc">
+<title id="chart-title">M1 Pro YouTube · Resident memory and physical footprint</title>
+<desc id="chart-desc">Baseline and candidate measurements by phase. Bars show the median of trial medians. Each dot shows one trial median. The adjacent CSV contains all samples.</desc>
+<rect width="1040" height="424" rx="10" fill="#ffffff"/>
+<g font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif">
+<text x="16" y="40" font-size="29" fill="#17263a" font-weight="650">Resident memory and physical footprint</text>
+<text x="16" y="66" font-size="15" fill="#46556b" >M1 Pro YouTube · Memory is shown separately for each process.</text>
+<rect x="16" y="88" width="24" height="8" fill="#b3cde7"/>
+<circle cx="32" cy="92" r="3" fill="#24568e"/>
+<text x="48" y="97" font-size="13" fill="#24568e" >Baseline</text>
+<rect x="130" y="88" width="24" height="8" fill="#fac6a1"/>
+<circle cx="146" cy="92" r="3" fill="#9b410d"/>
+<text x="162" y="97" font-size="13" fill="#9b410d" >Candidate</text>
+<text x="244" y="97" font-size="13" fill="#46556b" >Bars and right-hand values show medians. Each dot shows one trial median.</text>
+<rect x="16" y="116" width="496" height="113" rx="8" fill="#f5f7fa"/>
+<text x="32" y="139" font-size="17" fill="#17263a" font-weight="600">YTfast RSS</text>
+<text x="32" y="157" font-size="12" fill="#46556b" >MiB</text>
+<path d="M 152 170 v 34" stroke="#cfd8e3"/>
+<text x="152" y="219" font-size="11" fill="#46556b" text-anchor="middle">0</text>
+<path d="M 299.0 170 v 34" stroke="#cfd8e3"/>
+<text x="299.0" y="219" font-size="11" fill="#46556b" text-anchor="middle">50</text>
+<path d="M 446 170 v 34" stroke="#cfd8e3"/>
+<text x="446" y="219" font-size="11" fill="#46556b" text-anchor="middle">100</text>
+<text x="32" y="189" font-size="12" fill="#17263a" >Playback, closed</text>
+<rect x="152" y="176" width="257.30" height="6" fill="#b3cde7"/>
+<circle cx="409.30" cy="179" r="2.5" fill="#24568e"><title>Baseline trial · 87.516</title></circle>
+<text x="496" y="183" font-size="11" fill="#24568e" text-anchor="end">87.5</text>
+<rect x="152" y="189" width="260.93" height="6" fill="#fac6a1"/>
+<circle cx="412.93" cy="192" r="2.5" fill="#9b410d"><title>Candidate trial · 88.75</title></circle>
+<text x="496" y="196" font-size="11" fill="#9b410d" text-anchor="end">88.8</text>
+<rect x="528" y="116" width="496" height="113" rx="8" fill="#f5f7fa"/>
+<text x="544" y="139" font-size="17" fill="#17263a" font-weight="600">mpv RSS</text>
+<text x="544" y="157" font-size="12" fill="#46556b" >MiB</text>
+<path d="M 664 170 v 34" stroke="#cfd8e3"/>
+<text x="664" y="219" font-size="11" fill="#46556b" text-anchor="middle">0</text>
+<path d="M 811.0 170 v 34" stroke="#cfd8e3"/>
+<text x="811.0" y="219" font-size="11" fill="#46556b" text-anchor="middle">125</text>
+<path d="M 958 170 v 34" stroke="#cfd8e3"/>
+<text x="958" y="219" font-size="11" fill="#46556b" text-anchor="middle">250</text>
+<text x="544" y="189" font-size="12" fill="#17263a" >Playback, closed</text>
+<rect x="664" y="176" width="247.14" height="6" fill="#b3cde7"/>
+<circle cx="911.14" cy="179" r="2.5" fill="#24568e"><title>Baseline trial · 210.16</title></circle>
+<text x="1008" y="183" font-size="11" fill="#24568e" text-anchor="end">210</text>
+<rect x="664" y="189" width="231.25" height="6" fill="#fac6a1"/>
+<circle cx="895.25" cy="192" r="2.5" fill="#9b410d"><title>Candidate trial · 196.64</title></circle>
+<text x="1008" y="196" font-size="11" fill="#9b410d" text-anchor="end">197</text>
+<rect x="16" y="245" width="496" height="113" rx="8" fill="#f5f7fa"/>
+<text x="32" y="268" font-size="17" fill="#17263a" font-weight="600">YTfast physical footprint</text>
+<text x="32" y="286" font-size="12" fill="#46556b" >MiB</text>
+<path d="M 152 299 v 34" stroke="#cfd8e3"/>
+<text x="152" y="348" font-size="11" fill="#46556b" text-anchor="middle">0</text>
+<path d="M 299.0 299 v 34" stroke="#cfd8e3"/>
+<text x="299.0" y="348" font-size="11" fill="#46556b" text-anchor="middle">12.5</text>
+<path d="M 446 299 v 34" stroke="#cfd8e3"/>
+<text x="446" y="348" font-size="11" fill="#46556b" text-anchor="middle">25</text>
+<text x="32" y="318" font-size="12" fill="#17263a" >Playback, closed</text>
+<rect x="152" y="305" width="257.54" height="6" fill="#b3cde7"/>
+<circle cx="409.54" cy="308" r="2.5" fill="#24568e"><title>Baseline trial · 21.899</title></circle>
+<text x="496" y="312" font-size="11" fill="#24568e" text-anchor="end">21.9</text>
+<rect x="152" y="318" width="270.67" height="6" fill="#fac6a1"/>
+<circle cx="422.67" cy="321" r="2.5" fill="#9b410d"><title>Candidate trial · 23.017</title></circle>
+<text x="496" y="325" font-size="11" fill="#9b410d" text-anchor="end">23</text>
+<rect x="528" y="245" width="496" height="113" rx="8" fill="#f5f7fa"/>
+<text x="544" y="268" font-size="17" fill="#17263a" font-weight="600">mpv physical footprint</text>
+<text x="544" y="286" font-size="12" fill="#46556b" >MiB</text>
+<path d="M 664 299 v 34" stroke="#cfd8e3"/>
+<text x="664" y="348" font-size="11" fill="#46556b" text-anchor="middle">0</text>
+<path d="M 811.0 299 v 34" stroke="#cfd8e3"/>
+<text x="811.0" y="348" font-size="11" fill="#46556b" text-anchor="middle">100</text>
+<path d="M 958 299 v 34" stroke="#cfd8e3"/>
+<text x="958" y="348" font-size="11" fill="#46556b" text-anchor="middle">200</text>
+<text x="544" y="318" font-size="12" fill="#17263a" >Playback, closed</text>
+<rect x="664" y="305" width="196.82" height="6" fill="#b3cde7"/>
+<circle cx="860.82" cy="308" r="2.5" fill="#24568e"><title>Baseline trial · 133.89</title></circle>
+<text x="1008" y="312" font-size="11" fill="#24568e" text-anchor="end">134</text>
+<rect x="664" y="318" width="172.70" height="6" fill="#fac6a1"/>
+<circle cx="836.70" cy="321" r="2.5" fill="#9b410d"><title>Candidate trial · 117.49</title></circle>
+<text x="1008" y="325" font-size="11" fill="#9b410d" text-anchor="end">117</text>
+<text x="16" y="398" font-size="13" fill="#46556b" >— = no sample. Scales start at zero and vary by metric.</text>
+</g>
+</svg>
