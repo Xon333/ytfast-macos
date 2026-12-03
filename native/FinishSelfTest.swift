@@ -30,6 +30,7 @@ func finishSelfTest() {
     }
     controller.showPopover()
     precondition(controller.popover.isShown, "native popover did not open")
+    precondition(api.last("popover")?["visible"] as? Bool == true, "opening must enable position updates")
     let button = controller.status.button!
     let before = api.sent.count
     for _ in 0..<20 {
@@ -49,7 +50,10 @@ func finishSelfTest() {
         button.performClick(nil)
         precondition(controller.popover.isShown, "next activation must reopen")
     }
-    precondition(api.sent.dropFirst(before).allSatisfy { $0["op"] as? String == "collapse" }, "panel toggles must not dispatch playback or account writes")
+    let visibilityChanges = api.sent.dropFirst(before)
+    precondition(visibilityChanges.count == 40 && visibilityChanges.enumerated().allSatisfy { index, command in
+        command["op"] as? String == "popover" && command["visible"] as? Bool == (index % 2 == 1)
+    }, "panel toggles must dispatch one visibility change each")
     let window = panel.view.window!
     controller.dismissal.mouseDown(at: NSPoint(x: window.frame.midX, y: window.frame.midY), in: window)
     precondition(controller.popover.isShown, "inside click must preserve the panel")
