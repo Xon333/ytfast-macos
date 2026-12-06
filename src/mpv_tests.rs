@@ -1,16 +1,9 @@
 use super::*;
 use std::time::Instant;
 
-/// Local PCM fixtures exercise the same mpv subprocess/IPC code as production.
-/// No browser, network, account write, or paid service participates.
-#[tokio::test]
-#[ignore = "requires installed mpv; run in native CI"]
-async fn native_audio_transport() {
-    let dir = std::env::temp_dir().join(format!("ytm-{:016x}", fastrand::u64(..)));
-    std::fs::create_dir(&dir).unwrap();
-    let path = dir.join("fixture.wav");
+pub(crate) fn write_silent_wav(path: &Path, seconds: u32) {
     let rate = 8000u32;
-    let samples = rate * 3;
+    let samples = rate * seconds;
     let size = samples * 2;
     let mut wav = Vec::new();
     wav.extend(b"RIFF");
@@ -26,7 +19,18 @@ async fn native_audio_transport() {
     wav.extend(b"data");
     wav.extend(size.to_le_bytes());
     wav.resize(wav.len() + size as usize, 0);
-    std::fs::write(&path, wav).unwrap();
+    std::fs::write(path, wav).unwrap();
+}
+
+/// Local PCM fixtures exercise the same mpv subprocess/IPC code as production.
+/// No browser, network, account write, or paid service participates.
+#[tokio::test]
+#[ignore = "requires installed mpv; run in native CI"]
+async fn native_audio_transport() {
+    let dir = std::env::temp_dir().join(format!("ytm-{:016x}", fastrand::u64(..)));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("fixture.wav");
+    write_silent_wav(&path, 3);
     let (tx, mut events) = mpsc::unbounded_channel();
     let spawned = Instant::now();
     let player = Mpv::spawn(&dir.join("mpv.sock"), 70.0, tx).await.unwrap();
@@ -125,6 +129,7 @@ async fn native_audio_transport() {
             .await
             .is_err()
     );
+
     std::fs::remove_dir_all(dir).unwrap();
 }
 

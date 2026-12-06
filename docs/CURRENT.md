@@ -1,14 +1,22 @@
 # Current state
 
-**Updated:** 9 October 2026 · **Runtime correction:** 0.5.1 · **Preserved UI evidence:** 0.5.0, compact OLED player
+**Packaged runtime correction:** 0.5.1 · **Preserved UI evidence:** 0.5.0, compact OLED player
 
 [Implementation and merge record](https://github.com/Xon333/ytfast-macos/pull/7) · [Architecture](MACOS.md) · [Measured audio correction](https://github.com/Xon333/ytfast-macos/pull/6)
+
+## Playback recovery
+
+On Linux with mpv 0.42.0 and null audio output, the worker played a generated 90-second PCM file past 65 seconds. After its private player process exited, the replacement resumed within two seconds of the saved position. When the child exited while paused, the worker waited for Play and resumed within the same tolerance. Worker tests also cover fresh-stream retry, reconnection, stale replies and streams without a usable offset.
+
+On M1 Pro, the isolated AppKit recovery candidate played synthetic audio through mpv 0.42.0. Playing and paused child exits preserved the selected recording and offset. A fresh stream resumed playback, a second rapid exit waited for Play, and later Next and Pause commands took precedence over recovery. The candidate mpv process had an active route to the built-in speakers. Acoustic continuity, Control Center, a live YouTube interruption, physical device changes and system sleep/wake still need separate checks.
+
+The menu-core tests also cover terminal failure with the queue parked, late autoplay replies, recovery phase changes and bounded tool diagnosis. [Playback behavior](MACOS.md#playback-path)
 
 ## Native runtime correction
 
 The 9 October user-supplied native inspection identified two unused built-in Lua scripts still loaded by the installed 0.5.0 package. The invocation now uses mpv's exact `--load-positioning=no` and `--load-context-menu=no` switches, and the existing production-transport test checks both through IPC. No memory or CPU saving is assigned to this cleanup without measurement. Flat EQ was already bypassed (`af=[]` in the inspection); output selection, audio format, normalization, source-quality selection, cache limits and dependencies are unchanged.
 
-The existing memory probe now has an explicit [real-output comparison](MACOS.md#bounded-real-output-comparison). It compares the installed AVFoundation/CoreAudio backends and a CoreAudio interleaved-float arm with identical media and buffering, without copying or rebuilding an audio backend. The float arm follows [upstream macOS 27 initialization evidence](https://github.com/mpv-player/mpv/issues/18384#issuecomment-5597870245); it is not a validated default. The [upstream AVFoundation pause-loop patch](https://github.com/mpv-player/mpv/pull/18390) remains under review and describes a remaining device-notification race. Neither upstream report diagnoses this user's earlier incident. No dependency upgrade or unreviewed patch is adopted.
+The existing memory probe now has an explicit [real-output comparison](MACOS.md#bounded-real-output-comparison). It compares the installed AVFoundation/CoreAudio backends and a CoreAudio interleaved-float arm with identical media and buffering, without copying or rebuilding an audio backend. The float arm follows [upstream macOS 27 initialization evidence](https://github.com/mpv-player/mpv/issues/18384#issuecomment-5597870245); it is not a validated default. Upstream closed the [original AVFoundation pause-loop patch](https://github.com/mpv-player/mpv/pull/18390) and merged its [replacement](https://github.com/mpv-player/mpv/pull/18788). The installed Mac binary still needs a provenance check. Neither upstream report diagnoses this user's earlier incident. No dependency upgrade or unreviewed patch is adopted.
 
 Formatting, menu-core Clippy, **48 active core tests** and **seven portable probe checks** passed locally. [Runtime-branch CI](https://github.com/Xon333/ytfast-macos/actions?query=branch%3Afix%2Fnative-audio-runtime-20261009) records native launch/IPC, packaging and regression checks. The transport fixture still uses null output; real-output measurements remain native work. The valid 0.5.0 UI evidence below is retained with its original scope.
 

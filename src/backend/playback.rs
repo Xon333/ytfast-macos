@@ -9,6 +9,7 @@ pub(super) struct Selection {
 }
 
 pub(super) enum StartError {
+    Setup(crate::platform::SetupError),
     Player(anyhow::Error),
     Stream(anyhow::Error),
 }
@@ -106,15 +107,15 @@ impl super::Worker {
                 let _ = mpv.command(json!(["stop"])).await;
             }
         }
-        self.starting = false;
         if !keep_current {
-            self.current_entry = None;
+            self.retire_entry();
+            self.play_requested = false;
             self.buffering = false;
             self.seeking = false;
             self.idle = true;
             self.paused = true;
-            self.resume_at = Some(self.state.position);
         }
+        self.starting = false;
         self.update_transport();
     }
 
@@ -181,6 +182,7 @@ impl super::Worker {
         self.paused = false;
         self.idle = true;
         self.decks.radio = deck::is_radio(&target);
+        self.play_requested = true;
         self.pending_selection = Some(Selection {
             target: target.clone(),
             source: preparation.source.clone(),
@@ -233,7 +235,6 @@ impl super::Worker {
                     .send(Internal::Extended {
                         epoch,
                         tracks: more.tracks,
-                        then_play: false,
                         autoplay: false,
                     })
                     .is_err()
@@ -258,43 +259,20 @@ impl super::Worker {
             return;
         }
         if self.starting || self.waiting_for_network {
-            self.cancel_resolution();
-            if let Some(task) = self.queue_request.take() {
-                task.abort();
-            }
-            self.epoch += 1;
-            self.generation += 1;
-            self.extending = false;
-            self.advance_pending = false;
-            self.waiting_for_network = false;
-            self.starting = false;
-            self.buffering = false;
-            self.seeking = false;
-            self.ready_next = None;
-            self.current_entry = None;
-            self.appended = None;
-            self.idle = true;
-            self.paused = true;
-            if self.pending_selection.is_none() {
-                self.resume_at = Some(self.state.position);
-            }
-            self.update_transport();
-            if let Some(mpv) = &self.mpv {
-                let _ = mpv.command(json!(["stop"])).await;
-            }
-            self.save_session(true);
+            self.pause_pending_start().await;
         } else if let Some(selection) = self.pending_selection.clone() {
             self.play_selection(selection.target, selection.source, selection.collection)
                 .await;
         } else if !self.idle
             && let (Some(mpv), Some(_)) = (self.mpv.clone(), self.current_entry)
         {
-            let paused = !self.paused;
+            let paused = self.play_requested;
             if paused {
                 self.finish_blend().await;
             }
             // Publish the command intent immediately; mpv confirms or reports
             // an error without an inert transport control.
+            self.play_requested = !paused;
             self.paused = paused;
             self.update_transport();
             if let Err(error) = mpv.set("pause", json!(paused)).await {
@@ -308,6 +286,32 @@ impl super::Worker {
             let at = self.resume_at.take();
             self.start_at(pos, at).await;
         }
+    }
+
+    pub(super) async fn pause_pending_start(&mut self) {
+        self.cancel_resolution();
+        if let Some(task) = self.queue_request.take() {
+            task.abort();
+        }
+        self.epoch += 1;
+        self.generation += 1;
+        self.extending = false;
+        self.advance_pending = false;
+        self.waiting_for_network = false;
+        self.retire_entry();
+        self.starting = false;
+        self.play_requested = false;
+        self.buffering = false;
+        self.seeking = false;
+        self.ready_next = None;
+        self.appended = None;
+        self.idle = true;
+        self.paused = true;
+        self.update_transport();
+        if let Some(mpv) = &self.mpv {
+            let _ = mpv.command(json!(["stop"])).await;
+        }
+        self.save_session(true);
     }
 
     fn cancel_resolution(&mut self) {
@@ -351,6 +355,7 @@ impl super::Worker {
         if preparing {
             self.starting = false;
             self.paused = true;
+            self.play_requested = false;
             self.update_transport();
             self.sink.send(Event::Error(
                 "Account changed. Press Play to use the selected account.".into(),
@@ -480,7 +485,10 @@ impl super::Worker {
         self.retried = false;
         self.reported = false;
         self.waiting_for_network = false;
+        self.advance_pending = false;
         self.resume_at = at;
+        self.can_resume = false;
+        self.play_requested = true;
         self.asked = preparation.asked;
         self.state.index = Some(pos);
         self.state.loading = true;
@@ -519,29 +527,25 @@ impl super::Worker {
         self.save_session(true);
     }
 
-    /// Resolves the current song for playback. Its share of the run is
-    /// taken before the previous song's resolve and the old prefetch are
-    /// stopped, so a song that was next keeps resolving as it becomes current.
-    pub(super) fn resolve_current(&mut self, video_id: &str) {
-        if !self.fresh_playback_allowed() {
-            self.starting = false;
-            self.update_transport();
-            return;
-        }
-        let preparation = self.prepare_start(Some(video_id));
-        self.resolve_prepared(video_id, preparation);
-    }
-
     fn prepare_start(&self, video_id: Option<&str>) -> Preparation {
         let asked = Instant::now();
         let stream = video_id
             .filter(|id| !id.is_empty())
             .map(|id| (id.to_owned(), self.resolver.request(id)));
-        let player = match &self.mpv {
+        Preparation {
+            asked,
+            stream,
+            player: self.prepare_player(),
+            source: None,
+            collection: false,
+        }
+    }
+
+    fn prepare_player(&self) -> PreparingPlayer {
+        match &self.mpv {
             Some(mpv) => PreparingPlayer::Ready(mpv.clone()),
             None => {
-                // A retried selection keeps its generation. Its cancelled
-                // child may still be exiting, so each startup owns a socket.
+                // A cancelled child may still be exiting. Each startup owns a socket.
                 let socket = self
                     .paths
                     .runtime
@@ -552,13 +556,6 @@ impl super::Worker {
                     Mpv::spawn(&socket, volume, events).await
                 }))
             }
-        };
-        Preparation {
-            asked,
-            stream,
-            player,
-            source: None,
-            collection: false,
         }
     }
 
@@ -572,15 +569,18 @@ impl super::Worker {
         let Preparation {
             stream, mut player, ..
         } = preparation;
-        // watch-next chooses the queue/current item. A target's suggested id
-        // may differ (unavailable song, playlist, mix); its URL must never be
-        // loaded under that other song's metadata.
+        // The adopted player may have died while this selection awaited its queue.
+        if matches!(player, PreparingPlayer::Ready(_)) && self.mpv.is_none() {
+            player = self.prepare_player();
+        }
+        // A suggested video may differ from watch-next's authoritative selection.
         let request = match stream {
             Some((id, request)) if id == video_id => request,
             _ => self.resolver.request(video_id),
         };
         self.starting = true;
         self.state.loading = true;
+        let diagnose_extractor = resolver::valid_song_id(video_id);
         let tx = self.internal_tx.clone();
         let task = tokio::spawn(async move {
             // Process startup and network resolution are independent. Neither
@@ -589,6 +589,23 @@ impl super::Worker {
                 async { request.wait().await.map_err(StartError::Stream) },
                 async { player.wait().await.map_err(StartError::Player) }
             );
+            drop(player);
+            let result = match result {
+                Err(error) if cfg!(feature = "menubar") => {
+                    use crate::platform::Tool;
+                    let problem = match &error {
+                        StartError::Player(_) => Tool::Mpv.problem().await,
+                        StartError::Stream(_) if diagnose_extractor => {
+                            let (extractor, runtime) =
+                                tokio::join!(Tool::YtDlp.problem(), Tool::Deno.problem());
+                            extractor.or(runtime)
+                        }
+                        _ => None,
+                    };
+                    Err(problem.map_or(error, StartError::Setup))
+                }
+                other => other,
+            };
             let _ = tx.send(Internal::Started { generation, result });
         });
         if let Some(old) = self.resolving.replace(task.abort_handle()) {
@@ -634,9 +651,7 @@ impl super::Worker {
         // Current audio gets the CPU/network first. The existing accepted-load
         // callback resumes this same prefetch path; cached successors and quick
         // skips still share their in-flight resolver request.
-        if self.account_checking
-            || (cfg!(feature = "menubar") && self.starting && self.current_entry.is_none())
-        {
+        if self.account_checking || (cfg!(feature = "menubar") && self.current_entry.is_none()) {
             return;
         }
         let Some(pos) = self.pos else { return };
@@ -720,6 +735,17 @@ impl super::Worker {
             self.sleep_after_song().await;
             return;
         }
+        // A last-track Next may wait for radio or stay parked. Retire a
+        // pending recovery before either outcome can race its completion.
+        if !automatic
+            && !self.advance_pending
+            && pos + 1 == self.queue.len()
+            && self.state.repeat != Repeat::All
+            && self.starting
+            && (self.current_entry.is_some() || self.resolving.is_some())
+        {
+            self.pause_pending_start().await;
+        }
         if pos + 1 < self.queue.len() {
             if let Some(cued) = &self.decks.cued
                 && self.queue.position(cued.next.id) == Some(pos + 1)
@@ -759,13 +785,13 @@ impl super::Worker {
             // Continue with radio for the last track; play it as soon as it arrives.
             self.starting = true;
             self.update_transport();
-            if self.extending {
-                self.advance_pending = true;
-            } else {
-                self.extend(true);
+            self.advance_pending = true;
+            if !self.extending {
+                self.extend();
             }
         } else if automatic {
             self.starting = false;
+            self.play_requested = false;
             self.current_entry = None;
             self.idle = true;
             self.state.playing = false;
@@ -782,10 +808,11 @@ impl super::Worker {
         };
         self.finish_blend().await;
         if let (Some(mpv), Some(_)) = (&self.mpv, self.current_entry) {
-            let _ = mpv.command(json!(["seek", seconds, "absolute"])).await;
-            self.state.position = seconds;
-            self.emit(true);
-            self.save_session(true);
+            // The matching time-pos event supplies the position mpv actually reached.
+            if let Err(error) = mpv.command(json!(["seek", seconds, "absolute"])).await {
+                self.sink
+                    .send(Event::Error(format!("Couldn't seek: {error}")));
+            }
         } else if self.pos.is_some() {
             // Nothing loaded yet (a restored session): Play starts here.
             self.resume_at = Some(seconds);
@@ -816,12 +843,12 @@ impl super::Worker {
         }
         let Some(pos) = self.pos else { return };
         if self.state.autoplay && !self.extending && pos + 1 >= self.queue.len() {
-            self.extend(false);
+            self.extend();
         }
     }
 
     /// Fetches YouTube Music's radio for the last track of the queue.
-    fn extend(&mut self, then_play: bool) {
+    fn extend(&mut self) {
         let Some(last) = self.queue.last() else {
             return;
         };
@@ -855,7 +882,6 @@ impl super::Worker {
             let _ = tx.send(Internal::Extended {
                 epoch,
                 tracks,
-                then_play,
                 autoplay: true,
             });
         });
@@ -892,6 +918,13 @@ impl super::Worker {
                             self.apply_volumes().await;
                         }
                         self.appended = None;
+                        self.can_resume = stream
+                            .fixed_timeline()
+                            .unwrap_or(track.duration.is_some_and(|d| d > 0));
+                        if !self.can_resume {
+                            self.resume_at = None;
+                            self.state.position = 0.0;
+                        }
                         let (options, gain) =
                             self.file_options(&track.video_id, &stream, self.resume_at);
                         match mpv.load(&stream.url, "replace", &options).await {
@@ -900,9 +933,10 @@ impl super::Worker {
                                     "playback load accepted {:.3}s after selection",
                                     self.asked.elapsed().as_secs_f64()
                                 );
-                                self.resume_at = None;
                                 self.current_entry = Some(entry);
-                                let _ = mpv.set("pause", json!(false)).await;
+                                if mpv.set("pause", json!(false)).await.is_ok() {
+                                    self.paused = false;
+                                }
                                 self.state.format = Some(stream.description());
                                 self.state.gain = gain;
                                 self.emit(true);
@@ -917,11 +951,12 @@ impl super::Worker {
                             Err(error) => self.fail(&track, &format!("{error:#}")).await,
                         }
                     }
+                    Err(StartError::Setup(error)) => {
+                        self.park_failure(PlaybackFailure::Setup(error));
+                    }
                     Err(StartError::Player(error)) => {
-                        self.starting = false;
-                        self.update_transport();
-                        self.sink.send(Event::Error(format!(
-                            "Couldn't start the audio player: {error:#}"
+                        self.park_failure(PlaybackFailure::Message(format!(
+                            "Couldn't start the audio player. {error:#}. Press Play to retry."
                         )));
                     }
                     Err(StartError::Stream(error)) => {
@@ -1000,16 +1035,15 @@ impl super::Worker {
             Internal::Extended {
                 epoch,
                 tracks,
-                then_play,
                 autoplay,
             } => {
-                if epoch != self.epoch {
+                if epoch != self.epoch || (autoplay && !self.extending) {
                     return;
                 }
                 if autoplay {
                     self.extending = false;
                 }
-                let play_now = then_play || (autoplay && std::mem::take(&mut self.advance_pending));
+                let play_now = autoplay && std::mem::take(&mut self.advance_pending);
                 let first_new = self.queue.len();
                 let known = self.queue.video_ids();
                 self.queue.extend(
@@ -1030,6 +1064,7 @@ impl super::Worker {
                     self.start(first_new).await;
                 } else if play_now {
                     self.starting = false;
+                    self.play_requested = false;
                     self.state.loading = false;
                     self.state.playing = false;
                     self.emit(true);
@@ -1046,7 +1081,11 @@ impl super::Worker {
                 if generation != self.generation {
                     return;
                 }
-                if online {
+                if online && cfg!(feature = "menubar") {
+                    self.park_failure(PlaybackFailure::Message(format!(
+                        "Couldn't play “{title}”. Press Play to retry or choose Next."
+                    )));
+                } else if online {
                     self.sink.send(Event::Error(format!(
                         "Couldn't play “{title}”, skipped it. {error}"
                     )));
@@ -1056,9 +1095,11 @@ impl super::Worker {
                     self.waiting_for_network = true;
                     self.state.loading = true;
                     self.emit(true);
-                    self.sink.send(Event::Error(format!(
-                        "No connection. “{title}” will play when it's back."
-                    )));
+                    if !cfg!(feature = "menubar") {
+                        self.sink.send(Event::Error(format!(
+                            "No connection. “{title}” will play when it's back."
+                        )));
+                    }
                     let client = self.client.clone();
                     let tx = self.internal_tx.clone();
                     let task = tokio::spawn(async move {
@@ -1079,9 +1120,12 @@ impl super::Worker {
             Internal::Online { generation } => {
                 if generation == self.generation
                     && self.waiting_for_network
-                    && let Some(pos) = self.pos
+                    && self.play_requested
+                    && let Some(track) = self.current().cloned()
                 {
-                    self.start(pos).await;
+                    self.retried = false;
+                    self.generation += 1;
+                    self.recover_current(&track);
                 }
             }
             Internal::Player {
@@ -1140,6 +1184,7 @@ impl super::Worker {
             self.appended = Some(Appended {
                 id,
                 format: stream.description(),
+                fixed_timeline: stream.fixed_timeline(),
                 entry,
                 gain,
             });
@@ -1147,22 +1192,97 @@ impl super::Worker {
         }
     }
 
-    /// A track failed: retry once with a freshly resolved stream; then skip,
-    /// unless YouTube is unreachable, in which case wait for the connection.
+    /// Keep a previously requested start until mpv has opened that file. After
+    /// that, only a fully seekable recording has a position we can reopen.
+    fn retire_entry(&mut self) {
+        if self.current_entry.take().is_none() {
+            return;
+        }
+        if !self.starting {
+            let duration = self.state.duration;
+            let position = self.state.position;
+            self.resume_at = (self.can_resume
+                && duration.is_finite()
+                && duration > 0.0
+                && position.is_finite()
+                && position > 0.0)
+                .then(|| position.min((duration - 1.0).max(0.0)));
+        }
+        self.state.position = self.resume_at.unwrap_or_default();
+        self.can_resume = false;
+    }
+
+    pub(super) async fn confirm_seekability(&mut self) {
+        if self.can_resume
+            && let (Some(mpv), Some(entry)) = (&self.mpv, self.current_entry)
+        {
+            self.can_resume = mpv.fully_seekable(entry).await;
+        }
+        self.resume_at = None;
+    }
+
+    fn park_failure(&mut self, failure: PlaybackFailure) {
+        self.generation += 1;
+        self.cancel_resolution();
+        self.ready_next = None;
+        // A radio reply for the failed song must not refill the parked queue.
+        self.extending = false;
+        self.advance_pending = false;
+        self.recovering_generation = None;
+        self.play_requested = false;
+        self.starting = false;
+        self.waiting_for_network = false;
+        self.buffering = false;
+        self.seeking = false;
+        self.idle = true;
+        self.update_transport();
+        self.save_session(true);
+        self.sink.send(Event::PlaybackFailed(failure));
+    }
+
+    /// Reopen the same queue entry without resetting its offset or play history.
+    fn recover_current(&mut self, track: &Track) {
+        if !self.fresh_playback_allowed() {
+            self.starting = false;
+            self.update_transport();
+            return;
+        }
+        self.recovering_generation = Some(self.generation);
+        self.waiting_for_network = false;
+        self.starting = true;
+        self.idle = true;
+        self.buffering = false;
+        self.seeking = false;
+        self.ready_next = None;
+        self.update_transport();
+        let preparation = self.prepare_start(Some(&track.video_id));
+        self.resolve_prepared(&track.video_id, preparation);
+    }
+
+    /// Retry once with a fresh stream, then check whether YouTube is reachable.
     async fn fail(&mut self, track: &Track, error: &str) {
         log::warn!("playback failed: {error}");
-        self.starting = true;
-        self.state.loading = true;
-        self.state.playing = false;
-        self.emit(true);
+        self.retire_entry();
+        self.idle = true;
         // A song that fails while it blends in takes the old one with it.
         self.stop_tail().await;
+        if !self.play_requested || self.account_checking {
+            self.resolver.forget(&track.video_id);
+            self.starting = false;
+            self.update_transport();
+            self.save_session(true);
+            return;
+        }
         if !self.retried {
             self.retried = true;
             self.resolver.forget(&track.video_id);
-            self.resolve_current(&track.video_id);
+            self.generation += 1;
+            self.recover_current(track);
             return;
         }
+        self.recovering_generation = Some(self.generation);
+        self.starting = true;
+        self.update_transport();
         let generation = self.generation;
         let client = self.client.clone();
         let tx = self.internal_tx.clone();
@@ -1234,6 +1354,13 @@ impl super::Worker {
         {
             self.state.duration = duration;
         }
+        self.can_resume = next.fixed_timeline.unwrap_or_else(|| {
+            track
+                .as_ref()
+                .and_then(|t| t.duration)
+                .is_some_and(|d| d > 0)
+        });
+        self.resume_at = None;
         self.state.format = Some(next.format);
         self.state.gain = next.gain;
         if let Some(video_id) = track.as_ref().map(|t| t.video_id.as_str())
@@ -1270,6 +1397,7 @@ impl super::Worker {
                         let (Some(position), Some(_)) = (data.as_f64(), self.current_entry) else {
                             return;
                         };
+                        let paused_seek = self.paused && position != self.state.position;
                         self.state.position = position;
                         if self.deck_position().await {
                             // The next song took over on the second deck.
@@ -1280,8 +1408,8 @@ impl super::Worker {
                             self.report_play();
                         }
                         self.song_end_fade().await;
-                        self.emit(false);
-                        self.save_session(false);
+                        self.emit(paused_seek);
+                        self.save_session(paused_seek);
                     }
                     "duration" => {
                         if let (Some(duration), Some(_)) = (data.as_f64(), self.current_entry) {
@@ -1290,7 +1418,8 @@ impl super::Worker {
                         }
                     }
                     "pause" => {
-                        self.paused = data.as_bool() == Some(true);
+                        let Some(paused) = data.as_bool() else { return };
+                        self.paused = paused;
                         self.update_transport();
                         if self.paused {
                             self.save_session(true);
@@ -1346,7 +1475,6 @@ impl super::Worker {
                         // Keep mpv from moving on to the queued track: this one is
                         // retried or skipped first.
                         self.drop_appended().await;
-                        self.current_entry = None;
                         if let Some(track) = self.current().cloned() {
                             let error = error.unwrap_or_else(|| "the stream failed".into());
                             self.fail(&track, &error).await;
@@ -1374,49 +1502,72 @@ impl super::Worker {
                 if Some(entry) != self.current_entry {
                     return;
                 }
-                if self.starting {
+                let first_restart = self.starting;
+                if first_restart {
                     log::info!(
                         "playback ready {:.3}s after selection (mpv restart)",
                         self.asked.elapsed().as_secs_f64()
                     );
                 }
+                self.recovering_generation = None;
                 self.starting = false;
                 self.buffering = false;
                 self.seeking = false;
                 self.idle = false;
                 self.update_transport();
+                if first_restart {
+                    self.confirm_seekability().await;
+                }
             }
             MpvEvent::Died => {
                 self.mpv = None;
                 self.af.clear();
                 self.appended = None;
-                self.current_entry = None;
-                self.idle = true;
-                let was_playing = self.state.playing || self.starting;
-                self.starting = false;
-                self.buffering = false;
-                self.seeking = false;
-                self.state.playing = false;
-                self.state.loading = false;
-                self.emit(true);
+                // The queue handoff replaces its dead player. An offline wait
+                // already owns a retry. Neither should restart the outgoing song.
                 let recent = self
                     .last_death
+                    .replace(Instant::now())
                     .is_some_and(|t| t.elapsed() < Duration::from_secs(30));
-                self.last_death = Some(Instant::now());
-                match (was_playing, recent, self.pos) {
-                    (true, false, Some(pos)) => {
-                        self.sink.send(Event::Error(
-                            "The audio player stopped unexpectedly; restarting the song.".into(),
-                        ));
-                        self.start(pos).await;
-                    }
-                    (true, true, _) => {
-                        self.sink.send(Event::Error(
+                if self.pending_selection.is_some()
+                    || self.waiting_for_network
+                    || self.advance_pending
+                {
+                    self.retire_entry();
+                    self.idle = true;
+                    return;
+                }
+                let active = self.current_entry.is_some() || self.starting;
+                self.retire_entry();
+                self.cancel_resolution();
+                self.generation += 1;
+                self.starting = false;
+                self.idle = true;
+                self.buffering = false;
+                self.seeking = false;
+                self.ready_next = None;
+                self.finish_blend().await;
+                self.drop_cued().await;
+                self.update_transport();
+                if active
+                    && self.play_requested
+                    && !self.account_checking
+                    && let Some(track) = self.current().cloned()
+                {
+                    if recent {
+                        self.park_failure(PlaybackFailure::Message(
                             "The audio player keeps stopping. Press Play to try again.".into(),
                         ));
+                    } else {
+                        if !cfg!(feature = "menubar") {
+                            self.sink.send(Event::Error(
+                                "The audio player stopped unexpectedly. Resuming the song.".into(),
+                            ));
+                        }
+                        self.recover_current(&track);
                     }
-                    _ => {}
                 }
+                self.save_session(true);
             }
         }
     }
@@ -1432,6 +1583,9 @@ fn collection_start(shuffle: bool, collection: bool, current: usize, count: usiz
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "menubar")]
+    mod recovery;
+
     use super::*;
     use std::path::PathBuf;
 
@@ -1443,8 +1597,8 @@ mod tests {
     }
 
     fn worker() -> (super::super::Worker, Scratch) {
-        let root =
-            std::env::temp_dir().join(format!("ytfast-playback-{:032x}", fastrand::u128(..)));
+        // Leave room for mpv's Unix socket inside macOS temporary directories.
+        let root = std::env::temp_dir().join(format!("ytp-{:016x}", fastrand::u64(..)));
         crate::paths::private_dir(&root).unwrap();
         let paths = Paths {
             config: root.clone(),
@@ -1655,6 +1809,7 @@ mod tests {
         .unwrap();
         worker.resolver = Arc::new(Resolver::new(worker.paths.runtime.clone()));
         let (player, _commands) = Mpv::test_ipc(71);
+        worker.mpv = Some(player.clone());
         worker
             .internal(Internal::Queue {
                 epoch: worker.epoch,
@@ -1818,10 +1973,12 @@ mod tests {
         worker.appended = Some(Appended {
             id: worker.queue.id(1).unwrap(),
             format: resolver::describe(774),
+            fixed_timeline: None,
             entry: 2,
             gain: None,
         });
         worker.idle = false;
+        worker.play_requested = true;
         worker.update_transport();
         worker.begin_account_check().await;
         assert_eq!(commands.recv().await.unwrap(), json!(["playlist-clear"]));
@@ -1862,6 +2019,7 @@ mod tests {
         worker.appended = Some(Appended {
             id: worker.queue.id(1).unwrap(),
             format: resolver::describe(774),
+            fixed_timeline: None,
             entry: 2,
             gain: None,
         });
@@ -1955,7 +2113,7 @@ mod tests {
         let (mut worker, _dir) = worker();
         worker.set_queue(vec![track("selected")], 0);
         worker.state.source = Some("Fixture context".into());
-        worker.state.position = 42.0;
+        worker.seek(42.0).await;
         worker.starting = true;
         worker.update_transport();
         let resolving = tokio::spawn(std::future::pending::<()>());

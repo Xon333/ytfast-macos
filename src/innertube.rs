@@ -67,6 +67,9 @@ pub struct AudioFormat {
     pub bitrate_kbps: Option<f64>,
     pub sample_rate_hz: Option<u32>,
     pub channels: Option<u32>,
+    /// Whether yt-dlp identified a fixed recording or a moving live timeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_timeline: Option<bool>,
 }
 
 pub struct Client {
