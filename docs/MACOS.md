@@ -6,7 +6,9 @@ YTfast is a lean native YouTube Music menu-bar player with one AppKit popover an
 
 The 360-point AppKit popover starts and reopens as a compact player with Search, Playlists, Liked and Albums launchers. Only the selected destination expands, showing up to five music rows with scrolling; clicking its launcher again collapses it. Account has its own connection view. A single player card groups transport, seek and volume above the list. The status beside the source shows playback, buffering, seeking, recovery and network waits. The circular transport control cancels a pending start or recovery and pauses loaded audio. Shuffle On / Off explicitly names its saved global state and is available before choosing a song. Seek previews the position during dragging and commits on release. Volume includes mute/restore. Quit and secondary actions live in More (…), including the saved Volume normalization toggle.
 
-The dropdown stays dark independently of system appearance. It uses exact Oxocarbon base00/base06/base10/base12/base13 literals for neutral surfaces, white text, pink highlights and green state; the root background is explicitly overridden to OLED black. Blue/cyan tokens are not used. Existing Mino-derived buttons, AppKit sliders, segmented controls and reusable rows are adapted rather than replaced. One opaque native root replaces the unused visual-effect material plus opaque overlay. Play/Pause draws a true centred circle inside its hit area, independent of AppKit alignment insets.
+System Glass uses the native popover material and follows the app’s light or dark appearance and accent. Graphite adds a charcoal tint. OLED Dark keeps the black background and Oxocarbon pink accent. Paper Light uses a warm, solid surface. High Contrast follows light or dark mode with solid surfaces and stronger outlines. More → Theme saves this Mac preference in the app’s UserDefaults. Switching themes updates the open controls and keeps the selected library row, scroll position, and playback state.
+
+The popover supplies one backdrop. On macOS 14 and later it extends through the arrow, with controls inside the 360-point safe area. Reduce Transparency selects a solid background. Increase Contrast strengthens text and outlines. Card borders are one backing pixel wide by default. Buttons use the same shape for their hover fill and keyboard focus ring.
 
 **Search / Playlists / Liked / Albums** are direct destinations. Search displays local loading state immediately, waits 180 ms before a network request, and runs on Return. Its editor preserves spaces and IME composition; only committed queries are normalized for requests. Search retains a stable viewport through typing, loading and empty results, without leaving preceding results actionable. Leaving Account resumes an interrupted query. Selecting the current song uses transport rather than fetching its queue again. Library pages load only on expansion; connecting or reopening the compact player does not fetch the playlist index or start audio/resolver processes.
 
@@ -100,7 +102,8 @@ Library snapshots and signed stream URLs use an opaque fingerprint of the profil
 
 | Data | macOS location |
 | --- | --- |
-| Settings | `~/Library/Application Support/ytfast` |
+| Playback and account settings | `~/Library/Application Support/ytfast` |
+| Appearance preset | UserDefaults in the app’s preference domain |
 | Library snapshots, queue and session | `~/Library/Caches/ytfast` |
 | Runtime sockets, signed URL cache, temporary cookie exports | `/tmp/ytfast-<uid>` |
 

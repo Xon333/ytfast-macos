@@ -32,16 +32,23 @@ private struct MediaStamp {
 final class MenuApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let api: PlayerAPI
     let testing: Bool
+    private let defaults: UserDefaults?
+    private static let themeKey = "nativeTheme"
     private(set) var state = State()
     private(set) var status: NSStatusItem!
     private(set) var panel: PlayerPanel!
     private(set) var dismissal: PopoverDismissal!
     let popover = NSPopover()
+    private var appearanceObserver: NSKeyValueObservation?
     private var signals: [DispatchSourceSignal] = []
     private var mediaStamp: MediaStamp?
     private var shuttingDown = false
     private var refreshBusy = false
-    init(api: PlayerAPI, testing: Bool = false) { self.api = api; self.testing = testing }
+    init(api: PlayerAPI, testing: Bool = false, defaults: UserDefaults? = nil) {
+        self.api = api
+        self.testing = testing
+        self.defaults = defaults ?? (testing ? nil : .standard)
+    }
     func applicationDidFinishLaunching(_ notification: Notification) {
         setup(); refresh()
         if !testing { installMediaKeys(); installSignals(); scheduleMemorySample() }
@@ -53,15 +60,37 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         image?.isTemplate = true
         status.button?.image = image; status.button?.toolTip = "YTfast"
         status.button?.target = self; status.button?.action = #selector(togglePopover(_:))
+        NativeTheme.current = defaults?.string(forKey: Self.themeKey).flatMap(ThemePreset.init(rawValue:)) ?? .systemGlass
         panel = PlayerPanel { [weak self] action in self?.send(action) }
         panel.sizeChanged = { [weak self] size in self?.popover.contentSize = size }
         panel.closeRequested = { [weak self] in self?.popover.performClose(nil) }
-        NativeTheme.install(on: panel)
+        panel.themeSelected = { [weak self] preset in self?.applyTheme(preset) }
+        if #available(macOS 14.0, *) { popover.hasFullSizeContent = true }
         popover.contentViewController = panel; popover.contentSize = panel.preferredContentSize
-        popover.appearance = NSAppearance(named: .darkAqua)
+        updateAppearance()
+        // A status item's appearance reflects its menu-bar backdrop. The player
+        // follows the app's light/dark setting even when that anchor is dark.
+        appearanceObserver = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
+            self?.updateAppearance()
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(displayOptionsChanged(_:)),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(displayOptionsChanged(_:)),
+            name: NSColor.systemColorsDidChangeNotification, object: nil)
         popover.behavior = .applicationDefined; popover.animates = false; popover.delegate = self
         dismissal = PopoverDismissal(popover: popover, button: status.button!)
         if !testing { installApplicationMenu() }
+    }
+    func applyTheme(_ preset: ThemePreset) {
+        defaults?.set(preset.rawValue, forKey: Self.themeKey)
+        guard NativeTheme.current != preset else { return }
+        NativeTheme.current = preset
+        updateAppearance()
+    }
+    @objc private func displayOptionsChanged(_ notification: Notification) { updateAppearance() }
+    private func updateAppearance() {
+        popover.appearance = NativeTheme.current.appearance
+        NativeTheme.install(on: panel)
     }
     func send(_ action: [String: Any]) { guard !shuttingDown else { return }; if let next = api.send(action) { apply(next) } }
     func refresh() {
