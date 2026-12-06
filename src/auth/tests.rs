@@ -124,6 +124,62 @@ fn discovers_helium_profiles_with_helium_storage_key() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a macOS GUI session with a working Keychain service"]
+fn macos_keychain_lookup_contract() {
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = Command::new("/usr/bin/security")
+                .arg("delete-keychain")
+                .arg(self.0.join("fixture.keychain-db"))
+                .output();
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!("ytfast-keychain-{:032x}", fastrand::u128(..)));
+    crate::paths::private_dir(&dir).expect("create private Keychain fixture directory");
+    let fixture = Fixture(dir);
+    let path = fixture.0.join("fixture.keychain-db");
+    let security = |args: &[&str]| {
+        let output = Command::new("/usr/bin/security")
+            .args(args)
+            .arg(&path)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run the macOS security CLI");
+        assert!(
+            output.status.success(),
+            "Keychain fixture {} failed: {}",
+            args[0],
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    security(&["create-keychain", "-p", "fixture-only"]);
+    security(&["unlock-keychain", "-p", "fixture-only"]);
+    security(&[
+        "add-generic-password",
+        "-s",
+        "Helium Storage Key",
+        "-a",
+        "ytfast-fixture",
+        "-w",
+        "synthetic-only",
+        "-T",
+        "/usr/bin/security",
+    ]);
+
+    let helium = BROWSERS
+        .iter()
+        .find(|browser| browser.dir == "net.imput.helium")
+        .expect("Helium is a supported macOS browser");
+    let key = mac_keyring_password(helium.keyring, Some(&path)).expect("read synthetic key");
+    assert_eq!(key, b"synthetic-only");
+    assert!(mac_keyring_password("Helium Safe Storage", Some(&path)).is_err());
+}
+
 #[test]
 fn selected_profile_never_falls_back_to_a_different_account() {
     let directory = std::env::temp_dir().join(format!("ytfast-auth-{:032x}", fastrand::u128(..)));

@@ -4,6 +4,11 @@ set -euo pipefail
 [[ "$(uname -s)" == Darwin ]] || exit 2
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 binary="$repo/dist/YTfast.app/Contents/MacOS/ytfast"
+case "${1:-}" in
+  --windowserver) python3 "$repo/scripts/check-macos-window.py" smoke ;;
+  '') ;;
+  *) echo 'Usage: scripts/smoke-macos.sh [--windowserver]' >&2; exit 2 ;;
+esac
 real_home="$HOME"
 test_home="$(mktemp -d /tmp/ytfast-smoke.XXXXXXXX)"
 pid=''
@@ -26,7 +31,7 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir -p "$repo/artifacts/native"
-export HOME="$test_home" YTFAST_TEST_RUNTIME_ROOT="$test_home"
+export HOME="$test_home" CFFIXED_USER_HOME="$test_home" YTFAST_TEST_RUNTIME_ROOT="$test_home"
 if "$binary" pause; then
   echo 'Pause unexpectedly succeeded without a running instance' >&2; exit 1
 else

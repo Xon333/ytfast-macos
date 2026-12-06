@@ -1,8 +1,14 @@
 # Current state
 
-The M1 Pro theme checks below use the native 0.5.1 player. Earlier package and playback measurements retain their original scope.
+The M1 Pro checks below use the native 0.5.1 player. Earlier package and playback measurements retain their original scope.
 
 [Implementation and merge record](https://github.com/Xon333/ytfast-macos/pull/7) · [Architecture](MACOS.md) · [Measured audio correction](https://github.com/Xon333/ytfast-macos/pull/6)
+
+## M1 Pro native verification
+
+On 6 December 2026, formatting, Clippy, 74 menu-bar tests, the synthetic Keychain lookup, packaging and native smoke all passed. WindowServer reported the cold and warm popover opens. The smoke check used Accessibility to press the status item and verify popover dismissal and reopening. The Dell display was online. SimpleDisplay was running with no virtual display online.
+
+The signed-out baseline recorded 327.36 ms for cold CLI Show, 40.48 ms for warm CLI Show and 27.88 ms for warm status-item AX open. The idle app measured 21.91 MiB physical footprint and 89.05 MiB RSS. The lookup used a temporary Keychain with a synthetic Helium item. Real browser access and signed-in playback remain separate checks. [Commands, sample ranges and package identity](BENCHMARKS.md)
 
 ## Playback recovery
 
