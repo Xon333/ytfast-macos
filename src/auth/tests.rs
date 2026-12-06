@@ -90,7 +90,7 @@ fn database_filters_cookie_domains_on_label_boundaries() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn discovers_helium_profiles_with_chromium_safe_storage() {
+fn discovers_helium_profiles_with_helium_storage_key() {
     let config = std::env::temp_dir().join(format!("ytfast-auth-{:032x}", fastrand::u128(..)));
     let profiles = [
         ("Default", "net.imput.helium/Default/Cookies"),
@@ -120,7 +120,7 @@ fn discovers_helium_profiles_with_chromium_safe_storage() {
             .unwrap_or_else(|| panic!("missing Helium profile {id}"));
         assert_eq!(candidate.label(), format!("Helium ({profile})"));
         assert_eq!(candidate.cookies, config.join(relative));
-        assert_eq!(candidate.browser.keyring, "Chromium Safe Storage");
+        assert_eq!(candidate.browser.keyring, "Helium Storage Key");
     }
 }
 

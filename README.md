@@ -51,7 +51,7 @@ If an audio tool needs attention, choose **Show fix**, copy the selected Homebre
 ## Connect YouTube Music
 
 1. Sign in to YouTube Music in **Chrome, Brave, Chromium or Helium**, using the profile shown in YTfast's **Account** view.
-2. Select **Connect / Reconnect** and approve the browser **Safe Storage** Keychain prompt when requested.
+2. Select **Connect / Reconnect** and approve the browser's Keychain prompt when requested. Helium uses **Helium Storage Key**. Chrome, Brave and Chromium use **Safe Storage** items.
 3. If browser access is blocked, select **Allow Full Disk Access…**, enable YTfast under **Privacy & Security → Full Disk Access**, then quit, reopen and reconnect.
 
 Existing working accounts do not need to be reconfigured for these UI changes. Safari and Firefox sessions are not supported. Credentials stay local; authenticated traffic goes directly to YouTube/Google. No hosted sign-in service or telemetry.

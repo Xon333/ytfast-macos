@@ -60,7 +60,7 @@ const BROWSERS: &[Browser] = &[
     Browser {
         name: "Helium",
         dir: "net.imput.helium",
-        keyring: "Chromium Safe Storage",
+        keyring: "Helium Storage Key",
     },
 ];
 
