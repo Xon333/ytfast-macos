@@ -39,6 +39,10 @@ use crate::parse::{self, More};
 use crate::paths::Paths;
 use crate::resolver::{self, Resolver};
 
+const POSITION_UPDATE_INTERVAL: Duration = Duration::from_millis(250);
+#[cfg(feature = "menubar")]
+const CLOSED_POPOVER_POSITION_INTERVAL: Duration = Duration::from_secs(1);
+
 pub enum Command {
     /// Open a page: cached copy first, then fresh. `seq` identifies the
     /// request; only the newest one's answer is used.
@@ -78,6 +82,9 @@ pub enum Command {
         source: Option<String>,
         collection: bool,
     },
+    /// Set how often the native interface needs ordinary position updates.
+    #[cfg(feature = "menubar")]
+    NativePopoverVisible(bool),
     TogglePause,
     Next,
     Previous,
@@ -437,6 +444,7 @@ struct Worker {
     account_writes: Option<mpsc::UnboundedSender<account::Write>>,
     state: Playback,
     last_emit: Instant,
+    position_interval: Duration,
     /// mpv's `pause` and `idle-active`: playing means neither.
     paused: bool,
     idle: bool,
@@ -524,6 +532,7 @@ impl Worker {
                 ..Playback::default()
             },
             last_emit: Instant::now(),
+            position_interval: POSITION_UPDATE_INTERVAL,
             paused: false,
             idle: true,
             play_requested: false,
@@ -674,6 +683,17 @@ impl Worker {
                 collection,
             } => {
                 self.play_selection(target, source, collection).await;
+            }
+            #[cfg(feature = "menubar")]
+            Command::NativePopoverVisible(visible) => {
+                self.position_interval = if visible {
+                    POSITION_UPDATE_INTERVAL
+                } else {
+                    CLOSED_POPOVER_POSITION_INTERVAL
+                };
+                if visible {
+                    self.emit(true);
+                }
             }
             Command::TogglePause => self.toggle_pause().await,
             Command::Next => self.next(false).await,
@@ -836,9 +856,9 @@ impl Worker {
         }
     }
 
-    /// Sends the playback state; position-only updates at most four times a second.
+    /// Sends playback changes immediately and limits ordinary position updates.
     fn emit(&mut self, always: bool) {
-        if !always && self.last_emit.elapsed() < Duration::from_millis(250) {
+        if !always && self.last_emit.elapsed() < self.position_interval {
             return;
         }
         self.last_emit = Instant::now();

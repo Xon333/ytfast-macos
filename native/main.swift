@@ -29,6 +29,12 @@ private struct MediaStamp {
     var song: Song; var playing: Bool; var position: Double; var duration: Double; var date: Date
 }
 
+private struct MediaControls: Equatable {
+    var enabled: Bool
+    var seeking: Bool
+    var shuffle: Bool
+}
+
 final class MenuApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let api: PlayerAPI
     let testing: Bool
@@ -42,6 +48,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var appearanceObserver: NSKeyValueObservation?
     private var signals: [DispatchSourceSignal] = []
     private var mediaStamp: MediaStamp?
+    private var mediaControls: MediaControls?
     private var shuttingDown = false
     private var refreshBusy = false
     init(api: PlayerAPI, testing: Bool = false, defaults: UserDefaults? = nil) {
@@ -99,8 +106,9 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         send(["op": "poll"])
     }
     func apply(_ next: State) {
+        let trackChanged = state.track != next.track
         state = next; state.pages = nil; panel.apply(next)
-        status.button?.toolTip = next.track.map { "\($0.title) · \($0.artist)" } ?? "YTfast"
+        if trackChanged { status.button?.toolTip = next.track.map { "\($0.title) · \($0.artist)" } ?? "YTfast" }
         if !testing { updateNowPlaying() }
         if next.quit && !testing { shuttingDown = true; popover.close(); NSApplication.shared.terminate(nil) }
         else if next.show && !testing { onMainRunLoop { [weak self] in self?.showPopover() } }
@@ -166,17 +174,26 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
             return .success
         }
+        mediaControls = nil
         updateNowPlaying()
     }
     func updateNowPlaying() {
-        let center = MPRemoteCommandCenter.shared()
-        let enabled = state.track != nil || state.loading
-        for command in [center.playCommand, center.pauseCommand, center.togglePlayPauseCommand, center.nextTrackCommand, center.previousTrackCommand, center.changeShuffleModeCommand] { command.isEnabled = enabled }
-        center.changePlaybackPositionCommand.isEnabled = state.track != nil && state.duration > 0 && !state.loading
-        center.changeShuffleModeCommand.currentShuffleType = state.shuffle ? .items : .off
-        let info = MPNowPlayingInfoCenter.default()
+        let controls = MediaControls(enabled: state.track != nil || state.loading,
+            seeking: state.track != nil && state.duration > 0 && !state.loading, shuffle: state.shuffle)
+        if mediaControls != controls {
+            let center = MPRemoteCommandCenter.shared()
+            if mediaControls?.enabled != controls.enabled {
+                for command in [center.playCommand, center.pauseCommand, center.togglePlayPauseCommand, center.nextTrackCommand, center.previousTrackCommand, center.changeShuffleModeCommand] { command.isEnabled = controls.enabled }
+            }
+            if mediaControls?.seeking != controls.seeking { center.changePlaybackPositionCommand.isEnabled = controls.seeking }
+            if mediaControls?.shuffle != controls.shuffle { center.changeShuffleModeCommand.currentShuffleType = controls.shuffle ? .items : .off }
+            mediaControls = controls
+        }
         guard let song = state.track else {
-            if mediaStamp != nil { info.nowPlayingInfo = nil; info.playbackState = .stopped; mediaStamp = nil }
+            if mediaStamp != nil {
+                let info = MPNowPlayingInfoCenter.default()
+                info.nowPlayingInfo = nil; info.playbackState = .stopped; mediaStamp = nil
+            }
             return
         }
         let playing = state.playing && !state.loading
@@ -184,6 +201,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let expected = last.position + (last.playing ? Date().timeIntervalSince(last.date) : 0)
             if last.song == song && last.playing == playing && last.duration == state.duration && abs(expected - state.position) < 2 { return }
         }
+        let info = MPNowPlayingInfoCenter.default()
         info.nowPlayingInfo = [MPMediaItemPropertyTitle: song.title, MPMediaItemPropertyArtist: song.artist,
             MPMediaItemPropertyPlaybackDuration: state.duration, MPNowPlayingInfoPropertyElapsedPlaybackTime: state.position,
             MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0,

@@ -266,6 +266,9 @@ impl PageEntry {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Poll,
+    Popover {
+        visible: bool,
+    },
     Collapse,
     Browse {
         target: String,
@@ -387,10 +390,13 @@ impl Core {
     fn request(&mut self, request: Request) -> Result<()> {
         match request {
             Request::Poll => {}
-            Request::Collapse => {
-                self.catalog_key = None;
-                self.catalog_dirty = true;
+            Request::Popover { visible } => {
+                self.backend.send(Command::NativePopoverVisible(visible));
+                if !visible {
+                    self.collapse();
+                }
             }
+            Request::Collapse => self.collapse(),
             Request::Browse { target, force } => {
                 if !matches!(self.account, Account::SignedIn { .. }) {
                     bail!("Reconnect to load your library");
@@ -682,6 +688,11 @@ impl Core {
         }
     }
 
+    fn collapse(&mut self) {
+        self.catalog_key = None;
+        self.catalog_dirty = true;
+    }
+
     fn snapshot(&mut self) -> Result<String> {
         self.poll();
         let now = self.backend.now.borrow();
@@ -823,6 +834,7 @@ pub extern "C" fn ytfast_start(wake: extern "C" fn()) -> *mut c_char {
             .init()
             .map_err(|e| anyhow::anyhow!("Logging: {e}"))?;
         let backend = Backend::start(paths.clone(), move || wake())?;
+        backend.send(Command::NativePopoverVisible(false));
         let (sender, messages) = std::sync::mpsc::channel();
         let tx = sender.clone();
         single_instance::listen(&paths.runtime, move |message| {

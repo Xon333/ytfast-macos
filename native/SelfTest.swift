@@ -57,6 +57,10 @@ private func verifyNowPlaying(_ controller: MenuApp, api: TestAPI) {
     verify(commands.nextTrackCommand.isEnabled && !commands.changePlaybackPositionCommand.isEnabled)
     api.state.loading = false; api.state.playback_phase = nil; api.state.playing = false; publish()
     verify(info.nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double == 0 && commands.playCommand.isEnabled)
+    api.state.shuffle = true; publish()
+    verify(commands.changeShuffleModeCommand.currentShuffleType == .items)
+    api.state.shuffle = false; publish()
+    verify(commands.changeShuffleModeCommand.currentShuffleType == .off)
     api.state.track = nil; publish()
     verify(info.nowPlayingInfo == nil && !commands.togglePlayPauseCommand.isEnabled && !commands.changePlaybackPositionCommand.isEnabled)
     api.state = original; controller.refresh()
@@ -277,8 +281,13 @@ func selfTest() {
     let warmReloadDelta = panel.reloadCount - warmReloads
     verify(warmReloadDelta == 0, "warm open must not rebuild unchanged rows")
     api.state.pages = nil
+    let shuffleTitle = panel.shuffleButton.title
+    panel.shuffleButton.title = "Position update fixture"
     for _ in 0..<100 { api.state.position += 0.25; controller.refresh() }
     verify(panel.reloadCount == warmReloads, "position ticks must not rebuild the library")
+    verify(panel.seek.doubleValue == api.state.position && panel.elapsed.stringValue == timeLabel(api.state.position), "position ticks must advance the seek control and elapsed time")
+    verify(panel.shuffleButton.title == "Position update fixture", "position ticks must not reassign the Shuffle controls")
+    panel.shuffleButton.title = shuffleTitle
 
     panel.search.stringValue = "find album"; panel.searchNow(nil)
     let searchLocation = panel.location
@@ -560,7 +569,7 @@ func selfTest() {
     panel.closed(); panel.opened()
     let idleRequests = api.sent.count
     for _ in 0..<20 { panel.closed(); panel.opened() }
-    verify(api.sent.dropFirst(idleRequests).allSatisfy { $0["op"] as? String == "collapse" }, "compact cycles must not trigger browsing or playback")
+    verify(api.sent.dropFirst(idleRequests).allSatisfy { $0["op"] as? String == "popover" }, "compact cycles must not trigger browsing or playback")
     verify(panel.rows.isEmpty && panel.pages.isEmpty && controller.state.pages == nil, "closed catalogue must have no second native owner")
     let circle = SymbolButton("play.fill", "Play", primary: true)
     circle.frame = NSRect(x: 0, y: 0, width: 40, height: 48)
