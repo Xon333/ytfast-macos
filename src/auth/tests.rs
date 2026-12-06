@@ -88,6 +88,42 @@ fn database_filters_cookie_domains_on_label_boundaries() {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn discovers_helium_profiles_with_chromium_safe_storage() {
+    let config = std::env::temp_dir().join(format!("ytfast-auth-{:032x}", fastrand::u128(..)));
+    let profiles = [
+        ("Default", "net.imput.helium/Default/Cookies"),
+        ("Profile 1", "net.imput.helium/Profile 1/Network/Cookies"),
+    ];
+    for (_, relative) in profiles {
+        let cookies = config.join(relative);
+        crate::paths::private_dir(cookies.parent().unwrap()).unwrap();
+        std::fs::write(&cookies, []).unwrap();
+    }
+    crate::paths::private_dir(&config.join("net.imput.helium/Profile 2")).unwrap();
+
+    let candidates = candidates_in(&config);
+    std::fs::remove_dir_all(&config).unwrap();
+    let candidates = candidates.expect("discover Helium profiles");
+
+    assert_eq!(
+        candidates.len(),
+        profiles.len(),
+        "only profiles with cookies"
+    );
+    for (profile, relative) in profiles {
+        let id = format!("net.imput.helium/{profile}");
+        let candidate = candidates
+            .iter()
+            .find(|candidate| candidate.id() == id)
+            .unwrap_or_else(|| panic!("missing Helium profile {id}"));
+        assert_eq!(candidate.label(), format!("Helium ({profile})"));
+        assert_eq!(candidate.cookies, config.join(relative));
+        assert_eq!(candidate.browser.keyring, "Chromium Safe Storage");
+    }
+}
+
 #[test]
 fn selected_profile_never_falls_back_to_a_different_account() {
     let directory = std::env::temp_dir().join(format!("ytfast-auth-{:032x}", fastrand::u128(..)));

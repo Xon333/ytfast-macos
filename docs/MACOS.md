@@ -92,9 +92,9 @@ The float arm isolates the [reported macOS 27 CoreAudio initialization issue](ht
 
 ## Authentication and account isolation
 
-Supported browser profiles are Chrome, Brave and Chromium under `~/Library/Application Support`. Both `Network/Cookies` and `Cookies` layouts are read through SQLite transactions including the WAL. Discovery and session loading reuse one set of snapshots; discovery does not unlock Keychain.
+Supported browser profiles are Chrome, Brave, Chromium and Helium under `~/Library/Application Support`. Both `Network/Cookies` and `Cookies` layouts are read through SQLite transactions including the WAL. Discovery and session loading reuse one set of snapshots; discovery does not unlock Keychain.
 
-The selected browser's Safe Storage secret is read locally to decrypt applicable cookies. Profile/API verification is staged, and only the newest connection attempt can publish its result. The initial discovered source is remembered. A missing profile, denied Keychain request or failed cookie read never selects a different account.
+The selected browser's Safe Storage secret is read locally to decrypt applicable cookies. Helium uses the `Chromium Safe Storage` Keychain item. Profile/API verification is staged, and only the newest connection attempt can publish its result. The initial discovered source is remembered. A missing profile, denied Keychain request or failed cookie read never selects a different account.
 
 Full Disk Access may be required to read the protected cookie store. The Account actions open the supported browser or relevant System Settings page; they do not change browser preferences. The browser can open its last-used profile, so sign-in must occur in the profile selected in YTfast.
 
