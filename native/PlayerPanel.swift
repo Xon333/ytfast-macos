@@ -734,7 +734,7 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         profilePicker.isHidden = choices.count <= 1
         profilePicker.isEnabled = !state.account_checking && choices.count > 1
         profileLabel.isHidden = !profilePicker.isHidden
-        setText(profileLabel, selected?.label ?? (missing ? "Selected profile unavailable" : (state.profiles.first?.label ?? "Chrome, Brave or Chromium")))
+        setText(profileLabel, selected?.label ?? (missing ? "Selected profile unavailable" : (state.profiles.first?.label ?? "Chrome, Brave, Chromium or Helium")))
         profilePicker.menu?.autoenablesItems = false
         reconnectButton.title = state.account_checking ? "Connecting…" : (state.signed_in || state.profile != nil ? "Reconnect" : "Connect")
         reconnectButton.isEnabled = !state.account_checking
@@ -1112,12 +1112,17 @@ final class PlayerPanel: NSViewController, NSTableViewDataSource, NSTableViewDel
         browserError = nil; detailsVisible = false; browserDirty = true
         if visible { render() }
         let workspace = NSWorkspace.shared
-        let supported = ["com.google.Chrome", "com.brave.Browser", "org.chromium.Chromium"]
+        let supported = [
+            (profilePrefix: "google/chrome/", bundleID: "com.google.Chrome"),
+            (profilePrefix: "bravesoftware/brave-browser/", bundleID: "com.brave.Browser"),
+            (profilePrefix: "chromium/", bundleID: "org.chromium.Chromium"),
+            (profilePrefix: "net.imput.helium/", bundleID: "net.imput.helium")
+        ]
         let selected = state.profile?.lowercased() ?? ""
-        let preferred = selected.contains("brave") ? supported[1] : (selected.contains("chromium") ? supported[2] : supported[0])
+        let preferred = supported.first { selected.hasPrefix($0.profilePrefix) } ?? supported[0]
         let url = URL(string: "https://music.youtube.com/")!
-        let bundle = workspace.urlForApplication(withBundleIdentifier: preferred)
-            ?? (state.profile == nil ? supported.compactMap { workspace.urlForApplication(withBundleIdentifier: $0) }.first : nil)
+        let bundle = workspace.urlForApplication(withBundleIdentifier: preferred.bundleID)
+            ?? (state.profile == nil ? supported.compactMap { workspace.urlForApplication(withBundleIdentifier: $0.bundleID) }.first : nil)
         guard let bundle else {
             showBrowserError("The selected browser is unavailable. Install it or select another listed profile.")
             return

@@ -57,6 +57,11 @@ const BROWSERS: &[Browser] = &[
         dir: "Chromium",
         keyring: "Chromium Safe Storage",
     },
+    Browser {
+        name: "Helium",
+        dir: "net.imput.helium",
+        keyring: "Chromium Safe Storage",
+    },
 ];
 
 #[derive(Clone)]
@@ -248,6 +253,10 @@ fn candidates() -> Result<Vec<Candidate>> {
     let config = base.home_dir().join("Library/Application Support");
     #[cfg(target_os = "linux")]
     let config = base.config_dir().to_path_buf();
+    candidates_in(&config)
+}
+
+fn candidates_in(config: &Path) -> Result<Vec<Candidate>> {
     let mut candidates = Vec::new();
     let mut denied = false;
     for browser in BROWSERS {
@@ -300,9 +309,13 @@ pub fn load_with_profiles(preferred: Option<&str>) -> (Result<Session>, Vec<Prof
     let candidates = match candidates() {
         Ok(candidates) if !candidates.is_empty() => candidates,
         Ok(_) => {
+            #[cfg(target_os = "macos")]
+            let browsers = "Chrome, Brave, Chromium or Helium";
+            #[cfg(target_os = "linux")]
+            let browsers = "Chrome, Brave or Chromium";
             return (
                 Err(anyhow!(
-                    "Sign in to YouTube Music in Chrome, Brave or Chromium, then Reconnect"
+                    "Sign in to YouTube Music in {browsers}, then Reconnect"
                 )),
                 Vec::new(),
             );
