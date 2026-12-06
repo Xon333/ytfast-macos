@@ -43,6 +43,13 @@ const POSITION_UPDATE_INTERVAL: Duration = Duration::from_millis(250);
 #[cfg(feature = "menubar")]
 const CLOSED_POPOVER_POSITION_INTERVAL: Duration = Duration::from_secs(1);
 
+/// An explicit request from a media control or a row showing a specific song.
+pub enum Transport {
+    Play,
+    Pause,
+    Seek(f64),
+}
+
 pub enum Command {
     /// Open a page: cached copy first, then fresh. `seq` identifies the
     /// request; only the newest one's answer is used.
@@ -85,12 +92,17 @@ pub enum Command {
     /// Set how often the native interface needs ordinary position updates.
     #[cfg(feature = "menubar")]
     NativePopoverVisible(bool),
+    Transport {
+        action: Transport,
+        video: Option<String>,
+    },
     TogglePause,
     Next,
     Previous,
     Seek(f64),
     Volume(f64),
     ToggleShuffle,
+    SetShuffle(bool),
     CycleRepeat,
     Autoplay(bool),
     /// Jump to a queue position (play order).
@@ -450,6 +462,9 @@ struct Worker {
     idle: bool,
     /// Transport intent survives transient mpv properties and delayed acknowledgments.
     play_requested: bool,
+    pause_reply: Option<playback::ControlReply>,
+    seek_reply: Option<playback::ControlReply>,
+    position_revision: u64,
     /// A fixed timeline, qualified for full seeking when the entry starts playback.
     can_resume: bool,
     /// Start offset for a restored selection, pending seek, or interrupted file.
@@ -536,6 +551,9 @@ impl Worker {
             paused: false,
             idle: true,
             play_requested: false,
+            pause_reply: None,
+            seek_reply: None,
+            position_revision: 0,
             can_resume: false,
             resume_at: None,
             resolving: None,
@@ -574,6 +592,8 @@ impl Worker {
                     None => break,
                 },
                 Some(message) = internal.recv() => self.internal(message).await,
+                reply = playback::ControlReply::finish(&mut self.pause_reply) => self.confirmed(reply),
+                reply = playback::ControlReply::finish(&mut self.seek_reply) => self.confirmed(reply),
                 Some((serial, event)) = mpv_events.recv() => self.deck_event(serial, event).await,
                 Some(done) = shutdown.recv() => {
                     self.save_session(true);
@@ -585,6 +605,23 @@ impl Worker {
     }
 
     // ---- commands ----
+
+    async fn set_shuffle(&mut self, enabled: bool) {
+        if self.state.shuffle == enabled {
+            return;
+        }
+        self.state.shuffle = enabled;
+        self.edit_queue(|queue, pos, _| {
+            if let Some(pos) = pos {
+                if enabled {
+                    queue.shuffle(pos);
+                } else {
+                    queue.unshuffle(pos);
+                }
+            }
+        })
+        .await;
+    }
 
     async fn command(&mut self, command: Command) {
         match command {
@@ -696,6 +733,23 @@ impl Worker {
                 }
             }
             Command::TogglePause => self.toggle_pause().await,
+            Command::Transport { action, video } => {
+                if video
+                    .as_deref()
+                    .is_none_or(|id| self.selected_video() == Some(id))
+                {
+                    match action {
+                        Transport::Play => self.set_playing(true).await,
+                        Transport::Pause => self.set_playing(false).await,
+                        Transport::Seek(seconds)
+                            if self.state.duration > 0.0 && self.pending_selection.is_none() =>
+                        {
+                            self.seek(seconds).await;
+                        }
+                        Transport::Seek(_) => {}
+                    }
+                }
+            }
             Command::Next => self.next(false).await,
             Command::Previous => {
                 if self.state.position > 3.0 || self.pos == Some(0) {
@@ -711,20 +765,8 @@ impl Worker {
                 self.emit(true);
                 self.save_session(false);
             }
-            Command::ToggleShuffle => {
-                self.state.shuffle = !self.state.shuffle;
-                let shuffle = self.state.shuffle;
-                self.edit_queue(|queue, pos, _| {
-                    if let Some(pos) = pos {
-                        if shuffle {
-                            queue.shuffle(pos);
-                        } else {
-                            queue.unshuffle(pos);
-                        }
-                    }
-                })
-                .await;
-            }
+            Command::ToggleShuffle => self.set_shuffle(!self.state.shuffle).await,
+            Command::SetShuffle(enabled) => self.set_shuffle(enabled).await,
             Command::CycleRepeat => {
                 self.state.repeat = match self.state.repeat {
                     Repeat::Off => Repeat::All,
@@ -878,6 +920,7 @@ impl Worker {
             }
         });
         self.state.next_ready = self.appended.is_some() || self.decks.cued.is_some();
+        self.state.pending_selection = self.pending_selection.is_some();
         self.sink.send(Event::Playback(self.state.clone()));
     }
 }

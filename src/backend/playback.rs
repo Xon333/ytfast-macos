@@ -56,7 +56,109 @@ pub(super) struct NextStream {
     stream: Stream,
 }
 
+pub(super) enum Confirmation {
+    Pause {
+        actual: Option<bool>,
+        error: Option<String>,
+    },
+    Sought,
+    SeekFailed {
+        revision: u64,
+        position: Option<f64>,
+        error: String,
+    },
+}
+
+/// At most one reply per control is retained. A newer write drops its
+/// predecessor's waiter after the command has already reached the socket.
+pub(super) struct ControlReply {
+    player: u64,
+    entry: i64,
+    requested_pause: Option<bool>,
+    result: std::pin::Pin<Box<dyn Future<Output = Confirmation> + Send + Sync>>,
+}
+
+impl ControlReply {
+    fn new(
+        player: u64,
+        entry: i64,
+        requested_pause: Option<bool>,
+        result: impl Future<Output = Confirmation> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            player,
+            entry,
+            requested_pause,
+            result: Box::pin(result),
+        }
+    }
+
+    pub(super) async fn finish(slot: &mut Option<Self>) -> (u64, i64, Confirmation) {
+        let Some(reply) = slot else {
+            return std::future::pending().await;
+        };
+        let result = (reply.player, reply.entry, reply.result.as_mut().await);
+        *slot = None;
+        result
+    }
+}
+
 impl super::Worker {
+    // An account check can keep the loaded file across a new queue generation.
+    // mpv can reuse an entry ID after a process restart. Check both identities.
+    fn has_entry(&self, player: u64, entry: i64) -> bool {
+        self.current_entry == Some(entry)
+            && self.mpv.as_ref().is_some_and(|mpv| mpv.serial() == player)
+    }
+
+    pub(super) fn confirmed(&mut self, (player, entry, result): (u64, i64, Confirmation)) {
+        if !self.has_entry(player, entry) {
+            return;
+        }
+        let error = match result {
+            Confirmation::Pause { actual, error } => {
+                if let Some(paused) = actual {
+                    self.paused = paused;
+                    self.play_requested = !paused;
+                }
+                self.update_transport();
+                error
+            }
+            Confirmation::SeekFailed {
+                revision,
+                position,
+                error,
+            } => {
+                if revision == self.position_revision
+                    && let Some(position) = position
+                {
+                    self.state.position = position;
+                }
+                self.emit(true);
+                self.save_session(true);
+                Some(error)
+            }
+            Confirmation::Sought => None,
+        };
+        if let Some(message) = error {
+            self.sink.send(Event::Error(message));
+        }
+    }
+
+    fn pending_pause(&self) -> Option<&ControlReply> {
+        self.pause_reply
+            .as_ref()
+            .filter(|reply| self.has_entry(reply.player, reply.entry))
+    }
+
+    pub(super) fn transport_paused(&self) -> bool {
+        // If both command and readback fail, controls use the last confirmation
+        // while recovery still honors the user's intent.
+        self.pending_pause()
+            .and_then(|r| r.requested_pause)
+            .unwrap_or(self.paused)
+    }
+
     pub(super) fn fresh_playback_allowed(&self) -> bool {
         if self.account_checking {
             self.sink.send(Event::Error(
@@ -251,9 +353,27 @@ impl super::Worker {
         }
     }
 
-    /// Pause remains useful before audio starts: cancel the pending work and
-    /// leave the selection/seek position ready for a later Play.
+    fn wants_playback(&self) -> bool {
+        self.starting
+            || self.waiting_for_network
+            || (self.current_entry.is_some() && !self.idle && !self.transport_paused())
+    }
+
     pub(super) async fn toggle_pause(&mut self) {
+        self.set_playing(!self.wants_playback()).await;
+    }
+
+    /// Resolve explicit transport intents on the worker, after earlier commands.
+    /// Pause can cancel a start before a queue or mpv entry exists.
+    pub(super) async fn set_playing(&mut self, playing: bool) {
+        let verifying_observation = self
+            .pending_pause()
+            .is_some_and(|reply| reply.requested_pause.is_none());
+        if (playing == self.wants_playback() && !verifying_observation)
+            || (self.pos.is_none() && self.pending_selection.is_none() && !self.starting)
+        {
+            return;
+        }
         if self.account_checking && (self.current_entry.is_none() || self.idle) {
             self.fresh_playback_allowed();
             return;
@@ -264,24 +384,43 @@ impl super::Worker {
             self.play_selection(selection.target, selection.source, selection.collection)
                 .await;
         } else if !self.idle
-            && let (Some(mpv), Some(_)) = (self.mpv.clone(), self.current_entry)
+            && let (Some(mpv), Some(entry)) = (self.mpv.clone(), self.current_entry)
         {
-            let paused = self.play_requested;
+            let paused = !playing;
             if paused {
                 self.finish_blend().await;
             }
-            // Publish the command intent immediately; mpv confirms or reports
-            // an error without an inert transport control.
-            self.play_requested = !paused;
-            self.paused = paused;
+            let response = mpv
+                .submit_command(json!(["set_property", "pause", paused]))
+                .await;
+            self.pause_reply = Some(ControlReply::new(
+                mpv.serial(),
+                entry,
+                Some(paused),
+                async move {
+                    match response.await {
+                        Ok(_) => Confirmation::Pause {
+                            actual: Some(paused),
+                            error: None,
+                        },
+                        Err(error) => {
+                            let actual = mpv.get("pause").await.ok().and_then(|v| v.as_bool());
+                            let action = if paused { "pause" } else { "resume" };
+                            log::debug!("mpv {action} acknowledgment failed: {error}");
+                            Confirmation::Pause {
+                                actual,
+                                error: (actual != Some(paused))
+                                    .then(|| format!("Couldn't confirm {action}: {error}")),
+                            }
+                        }
+                    }
+                },
+            ));
+            self.play_requested = playing;
             self.update_transport();
-            if let Err(error) = mpv.set("pause", json!(paused)).await {
-                self.sink.send(Event::Error(format!(
-                    "Couldn't {} playback: {error}",
-                    if paused { "pause" } else { "resume" }
-                )));
+            if paused {
+                self.save_session(true);
             }
-            self.save_session(true);
         } else if let Some(pos) = self.pos {
             let at = self.resume_at.take();
             self.start_at(pos, at).await;
@@ -308,8 +447,18 @@ impl super::Worker {
         self.idle = true;
         self.paused = true;
         self.update_transport();
-        if let Some(mpv) = &self.mpv {
-            let _ = mpv.command(json!(["stop"])).await;
+        if let Some(mpv) = &self.mpv
+            && let Err(error) = mpv.command(json!(["stop"])).await
+        {
+            // Cancelled selections no longer own audio. Dropping this private
+            // player also stops a file whose stop acknowledgment was lost.
+            self.pause_reply = None;
+            self.seek_reply = None;
+            self.mpv = None;
+            self.af.clear();
+            self.sink.send(Event::Error(format!(
+                "Couldn't confirm the audio player stopped: {error}"
+            )));
         }
         self.save_session(true);
     }
@@ -326,11 +475,12 @@ impl super::Worker {
     /// One composition point for asynchronous preparation and mpv's transport
     /// properties. An old "not buffering" event cannot hide a new lookup.
     pub(super) fn update_transport(&mut self) {
+        let paused = self.transport_paused();
         self.state.loading = self.starting
             || self.waiting_for_network
-            || (!self.paused && (self.buffering || self.seeking));
+            || (!paused && (self.buffering || self.seeking));
         self.state.playing =
-            self.current_entry.is_some() && !self.paused && !self.idle && !self.state.loading;
+            self.current_entry.is_some() && !paused && !self.idle && !self.state.loading;
         self.emit(true);
     }
 
@@ -391,6 +541,14 @@ impl super::Worker {
     /// The song playing, or ready to play.
     pub(super) fn current(&self) -> Option<&Track> {
         self.pos.and_then(|p| self.queue.track(p))
+    }
+
+    pub(super) fn selected_video(&self) -> Option<&str> {
+        match self.pending_selection.as_ref().map(|s| &s.target) {
+            Some(Target::Watch { video_id, .. }) => video_id.as_deref(),
+            Some(_) => None,
+            None => self.current().map(|track| track.video_id.as_str()),
+        }
     }
 
     /// Applies a queue edit. The current song stays current wherever it
@@ -807,12 +965,22 @@ impl super::Worker {
             seconds.max(0.0)
         };
         self.finish_blend().await;
-        if let (Some(mpv), Some(_)) = (&self.mpv, self.current_entry) {
+        if let (Some(mpv), Some(entry)) = (self.mpv.clone(), self.current_entry) {
             // The matching time-pos event supplies the position mpv actually reached.
-            if let Err(error) = mpv.command(json!(["seek", seconds, "absolute"])).await {
-                self.sink
-                    .send(Event::Error(format!("Couldn't seek: {error}")));
-            }
+            let response = mpv
+                .submit_command(json!(["seek", seconds, "absolute"]))
+                .await;
+            let revision = self.position_revision;
+            self.seek_reply = Some(ControlReply::new(mpv.serial(), entry, None, async move {
+                match response.await {
+                    Ok(_) => Confirmation::Sought,
+                    Err(error) => Confirmation::SeekFailed {
+                        revision,
+                        position: mpv.position_for(entry).await,
+                        error: format!("Couldn't seek: {error}"),
+                    },
+                }
+            }));
         } else if self.pos.is_some() {
             // Nothing loaded yet (a restored session): Play starts here.
             self.resume_at = Some(seconds);
@@ -934,9 +1102,17 @@ impl super::Worker {
                                     self.asked.elapsed().as_secs_f64()
                                 );
                                 self.current_entry = Some(entry);
-                                if mpv.set("pause", json!(false)).await.is_ok() {
-                                    self.paused = false;
+                                if let Err(error) = mpv.set("pause", json!(false)).await
+                                    && mpv.get("pause").await.ok().and_then(|v| v.as_bool())
+                                        != Some(false)
+                                {
+                                    self.pause_pending_start().await;
+                                    self.sink.send(Event::Error(format!(
+                                        "Couldn't start playback: {error}"
+                                    )));
+                                    return;
                                 }
+                                self.paused = false;
                                 self.state.format = Some(stream.description());
                                 self.state.gain = gain;
                                 self.emit(true);
@@ -1403,6 +1579,7 @@ impl super::Worker {
                         let urgent = self.position_interval > POSITION_UPDATE_INTERVAL
                             && (position - self.state.position).abs() >= 1.0;
                         self.state.position = position;
+                        self.position_revision = self.position_revision.wrapping_add(1);
                         if self.deck_position().await {
                             // The next song took over on the second deck.
                             return;
@@ -1423,6 +1600,34 @@ impl super::Worker {
                     }
                     "pause" => {
                         let Some(paused) = data.as_bool() else { return };
+                        if let Some(pending) = self.pending_pause() {
+                            if let Some(requested) = pending.requested_pause {
+                                if paused == requested {
+                                    self.paused = paused;
+                                }
+                                return;
+                            }
+                            // A later observation replaces the older readback.
+                            self.pause_reply = None;
+                        }
+                        if paused == self.paused {
+                            return;
+                        }
+                        // The observer and command replies use different channels.
+                        // A queued observation can predate our latest command.
+                        if paused == self.play_requested {
+                            let Some(mpv) = self.mpv.clone() else { return };
+                            self.pause_reply =
+                                Some(ControlReply::new(mpv.serial(), entry, None, async move {
+                                    let actual =
+                                        mpv.get("pause").await.ok().and_then(|v| v.as_bool());
+                                    Confirmation::Pause {
+                                        actual,
+                                        error: None,
+                                    }
+                                }));
+                            return;
+                        }
                         self.paused = paused;
                         self.update_transport();
                         if self.paused {
@@ -1646,6 +1851,13 @@ mod tests {
         assert!(worker.mpv.is_none());
         worker.command(Command::ToggleShuffle).await;
         assert_eq!(worker.state.shuffle, original);
+        for enabled in [!original, !original, original, original] {
+            worker.command(Command::SetShuffle(enabled)).await;
+            assert_eq!(
+                worker.state.shuffle, enabled,
+                "explicit media commands set the requested mode"
+            );
+        }
     }
 
     #[test]

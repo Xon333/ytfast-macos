@@ -25,14 +25,15 @@ func nativeWake() {
     }
 }
 
-private struct MediaStamp {
-    var song: Song; var playing: Bool; var position: Double; var duration: Double; var date: Date
+private struct RemoteAvailability: Equatable {
+    let canPlay: Bool
+    let hasTrack: Bool
+    let canSeek: Bool
+    let shuffle: Bool
 }
 
-private struct MediaControls: Equatable {
-    var enabled: Bool
-    var seeking: Bool
-    var shuffle: Bool
+private struct MediaStamp {
+    var song: Song; var playing: Bool; var position: Double; var duration: Double; var date: Date
 }
 
 final class MenuApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
@@ -48,16 +49,22 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var appearanceObserver: NSKeyValueObservation?
     private var signals: [DispatchSourceSignal] = []
     private var mediaStamp: MediaStamp?
-    private var mediaControls: MediaControls?
+    private var remoteAvailability: RemoteAvailability?
+    private var wantsPopover: Bool
+    private var anchorObservers: [NSObjectProtocol] = []
+    private var hasShownPopover = false
     private var shuttingDown = false
     private var refreshBusy = false
-    init(api: PlayerAPI, testing: Bool = false, defaults: UserDefaults? = nil) {
+    private var refreshAgain = false
+    init(api: PlayerAPI, testing: Bool = false, defaults: UserDefaults? = nil, showOnLaunch: Bool = false) {
         self.api = api
         self.testing = testing
         self.defaults = defaults ?? (testing ? nil : .standard)
+        wantsPopover = showOnLaunch
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         setup(); refresh()
+        if wantsPopover { showPopover() }
         if !testing { installMediaKeys(); installSignals(); scheduleMemorySample() }
     }
     func setup() {
@@ -99,11 +106,23 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.appearance = NativeTheme.current.appearance
         NativeTheme.install(on: panel)
     }
-    func send(_ action: [String: Any]) { guard !shuttingDown else { return }; if let next = api.send(action) { apply(next) } }
+    func send(_ action: [String: Any]) {
+        guard !shuttingDown else { return }
+        api.send(action) { [weak self] next in
+            guard let self, !self.shuttingDown, let next else { return }
+            self.apply(next)
+        }
+    }
     func refresh() {
-        guard status != nil, !shuttingDown, !refreshBusy else { return }
-        refreshBusy = true; defer { refreshBusy = false }
-        send(["op": "poll"])
+        guard status != nil, !shuttingDown else { return }
+        if refreshBusy { refreshAgain = true; return }
+        refreshBusy = true
+        api.send(["op": "poll"]) { [weak self] next in
+            guard let self, !self.shuttingDown else { return }
+            if let next { self.apply(next) }
+            self.refreshBusy = false
+            if self.refreshAgain { self.refreshAgain = false; self.refresh() }
+        }
     }
     func apply(_ next: State) {
         let trackChanged = state.track != next.track
@@ -111,19 +130,51 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if trackChanged { status.button?.toolTip = next.track.map { "\($0.title) · \($0.artist)" } ?? "YTfast" }
         if !testing { updateNowPlaying() }
         if next.quit && !testing { shuttingDown = true; popover.close(); NSApplication.shared.terminate(nil) }
-        else if next.show && !testing { onMainRunLoop { [weak self] in self?.showPopover() } }
+        else if next.show { onMainRunLoop { [weak self] in self?.showPopover() } }
     }
     @objc func togglePopover(_ sender: Any?) {
         if popover.isShown { popover.performClose(sender) } else { showPopover() }
     }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showPopover()
+        return false
+    }
+    func applicationDidUpdate(_ notification: Notification) {
+        if wantsPopover { showPopover() }
+    }
     func showPopover() {
-        guard let button = status?.button, !popover.isShown else { return }
+        guard !shuttingDown else { return }
+        // The menu-bar server places the status window after launch. Retain
+        // early Show/reopen requests until its button has a usable anchor.
+        guard let button = status?.button, (button.window?.frame.height ?? 0) > 0 else {
+            wantsPopover = true
+            if anchorObservers.isEmpty, let button = status?.button {
+                button.postsFrameChangedNotifications = true
+                let center = NotificationCenter.default
+                for name in [NSWindow.didResizeNotification, NSWindow.didMoveNotification, NSView.frameDidChangeNotification] {
+                    anchorObservers.append(center.addObserver(forName: name, object: nil, queue: nil) { [weak self, weak button] note in
+                        guard let self, self.wantsPopover, let button, let changed = note.object as? NSObject,
+                              changed === button.window || changed === button else { return }
+                        onMainRunLoop { [weak self] in if self?.wantsPopover == true { self?.showPopover() } }
+                    })
+                }
+            }
+            return
+        }
+        removeAnchorObservers()
+        wantsPopover = false
+        guard !popover.isShown else { return }
         NSApplication.shared.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
     }
     func popoverWillShow(_ notification: Notification) {
         status.button?.highlight(true); panel.opened(); dismissal.start()
+    }
+    func popoverDidShow(_ notification: Notification) { hasShownPopover = true }
+    private func removeAnchorObservers() {
+        anchorObservers.forEach(NotificationCenter.default.removeObserver)
+        anchorObservers.removeAll()
     }
     func popoverDidClose(_ notification: Notification) {
         dismissal.stop(); status.button?.highlight(false); panel.closed()
@@ -162,32 +213,43 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         center.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             let position = event.positionTime
-            onMainRunLoop { self?.send(["op": "seek", "value": position]) }
+            onMainRunLoop {
+                guard let self, let video = self.state.track?.id else { return }
+                self.send(["op": "seek", "value": position, "video": video])
+            }
             return .success
         }
         center.changeShuffleModeCommand.addTarget { [weak self] event in
             guard let event = event as? MPChangeShuffleModeCommandEvent else { return .commandFailed }
             let wanted = event.shuffleType != .off
-            onMainRunLoop {
-                guard let self, self.state.shuffle != wanted else { return }
-                self.send(["op": "shuffle"])
-            }
+            onMainRunLoop { self?.send(["op": "shuffle", "enabled": wanted]) }
             return .success
         }
-        mediaControls = nil
+        remoteAvailability = nil
         updateNowPlaying()
     }
     func updateNowPlaying() {
-        let controls = MediaControls(enabled: state.track != nil || state.loading,
-            seeking: state.track != nil && state.duration > 0 && !state.loading, shuffle: state.shuffle)
-        if mediaControls != controls {
+        let available = RemoteAvailability(canPlay: state.canPlay, hasTrack: state.track != nil || state.loading,
+            canSeek: state.track != nil && state.duration > 0 && !state.loading, shuffle: state.shuffle)
+        if available != remoteAvailability {
             let center = MPRemoteCommandCenter.shared()
-            if mediaControls?.enabled != controls.enabled {
-                for command in [center.playCommand, center.pauseCommand, center.togglePlayPauseCommand, center.nextTrackCommand, center.previousTrackCommand, center.changeShuffleModeCommand] { command.isEnabled = controls.enabled }
+            if remoteAvailability?.canPlay != available.canPlay {
+                for command in [center.playCommand, center.pauseCommand, center.togglePlayPauseCommand] {
+                    command.isEnabled = available.canPlay
+                }
             }
-            if mediaControls?.seeking != controls.seeking { center.changePlaybackPositionCommand.isEnabled = controls.seeking }
-            if mediaControls?.shuffle != controls.shuffle { center.changeShuffleModeCommand.currentShuffleType = controls.shuffle ? .items : .off }
-            mediaControls = controls
+            if remoteAvailability?.hasTrack != available.hasTrack {
+                for command in [center.nextTrackCommand, center.previousTrackCommand, center.changeShuffleModeCommand] {
+                    command.isEnabled = available.hasTrack
+                }
+            }
+            if remoteAvailability?.canSeek != available.canSeek {
+                center.changePlaybackPositionCommand.isEnabled = available.canSeek
+            }
+            if remoteAvailability?.shuffle != available.shuffle {
+                center.changeShuffleModeCommand.currentShuffleType = available.shuffle ? .items : .off
+            }
+            remoteAvailability = available
         }
         guard let song = state.track else {
             if mediaStamp != nil {
@@ -218,19 +280,25 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
     func applicationWillTerminate(_ notification: Notification) {
+        removeAnchorObservers()
         shuttingDown = true; dismissal?.stop(); panel?.closed()
         if !testing {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             MPNowPlayingInfoCenter.default().playbackState = .stopped
-            ytfast_stop()
+            api.stop()
         }
     }
     private func scheduleMemorySample() {
-        guard ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
+        guard ProcessInfo.processInfo.environment["YTFAST_TEST_RUNTIME_ROOT"] != nil || ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
               let path = ProcessInfo.processInfo.environment["YTFAST_PROFILE_FILE"] else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
-            if let data = try? JSONSerialization.data(withJSONObject: memorySample(), options: .prettyPrinted) {
-                try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
+            let shown = self.hasShownPopover
+            DispatchQueue.global(qos: .utility).async {
+                var sample = memorySample()
+                sample["popover_shown"] = shown
+                if let data = try? JSONSerialization.data(withJSONObject: sample, options: .prettyPrinted) {
+                    try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
+                }
             }
         }
     }
@@ -252,17 +320,23 @@ if CommandLine.arguments.contains("--self-test") {
     finishSelfTest()
     selfTest()
 } else {
-    let data = consume(ytfast_start(nativeWake))
+    let data = consume(ytfast_claim(nativeWake))
     let result = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
     if let code = result["exit"] as? Int {
-        if let message = result["message"] as? String { print(message) }
+        if let message = result["message"] as? String {
+            if code == 0 { print(message) } else { fputs("YTfast: \(message)\n", stderr) }
+        }
         exit(Int32(code))
     }
-    if let error = result["fatal"] as? String {
+    func startupFailed(_ error: String) {
         fputs("YTfast: \(error)\n", stderr)
         let alert = NSAlert(); alert.messageText = "YTfast could not start"; alert.informativeText = error; alert.runModal()
         exit(1)
     }
+    if let error = result["fatal"] as? String { startupFailed(error) }
+    let api = CoreAPI()
+    api.start(onFailure: startupFailed)
     let app = NSApplication.shared; app.setActivationPolicy(.accessory)
-    applicationDelegate = MenuApp(api: CoreAPI()); app.delegate = applicationDelegate; app.run()
+    applicationDelegate = MenuApp(api: api, showOnLaunch: result["show"] as? Bool == true)
+    app.delegate = applicationDelegate; app.run()
 }

@@ -11,7 +11,7 @@ use std::sync::mpsc;
 
 use tokio::sync::watch;
 
-use crate::backend::Command;
+use crate::backend::{Command, Transport};
 #[cfg(target_os = "linux")]
 use crate::paths::Paths;
 use crate::single_instance::Message;
@@ -95,25 +95,21 @@ impl Remote {
     }
 
     pub fn toggle(&self) {
-        if self.now().track().is_some() {
-            self.command(Command::TogglePause);
-        }
+        self.command(Command::TogglePause);
     }
 
     pub fn play(&self) {
-        let (has_track, playing) = {
-            let now = self.now();
-            (now.track().is_some(), now.playback.playing)
-        };
-        if has_track && !playing {
-            self.command(Command::TogglePause);
-        }
+        self.command(Command::Transport {
+            action: Transport::Play,
+            video: None,
+        });
     }
 
     pub fn pause(&self) {
-        if self.now().playback.playing {
-            self.command(Command::TogglePause);
-        }
+        self.command(Command::Transport {
+            action: Transport::Pause,
+            video: None,
+        });
     }
 
     /// Carries out a command-line message.

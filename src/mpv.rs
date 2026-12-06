@@ -60,6 +60,33 @@ impl Drop for PendingCommand {
     }
 }
 
+struct Replies {
+    deadline: tokio::time::Instant,
+    waiting: Vec<oneshot::Receiver<Value>>,
+    _guards: Vec<PendingCommand>,
+}
+
+impl Replies {
+    async fn wait(self) -> Result<Vec<Value>> {
+        tokio::time::timeout_at(self.deadline, async {
+            let mut results = Vec::with_capacity(self.waiting.len());
+            for receiver in self.waiting {
+                let reply = receiver.await.map_err(|_| anyhow!("mpv closed"))?;
+                match reply.get("error").and_then(Value::as_str) {
+                    Some("success") => {
+                        results.push(reply.get("data").cloned().unwrap_or(Value::Null))
+                    }
+                    Some(error) => bail!("mpv: {error}"),
+                    None => bail!("mpv: malformed reply"),
+                }
+            }
+            Ok(results)
+        })
+        .await
+        .map_err(|_| anyhow!("mpv did not answer"))?
+    }
+}
+
 pub struct Mpv {
     serial: u64,
     writer: Mutex<OwnedWriteHalf>,
@@ -260,6 +287,9 @@ impl Mpv {
                 let command = request["command"].clone();
                 let response = respond(&command);
                 let _ = sent.send(command);
+                if response.is_null() {
+                    continue; // This fixture withholds the acknowledgment.
+                }
                 if let Some(reply) = replies
                     .lock()
                     .expect("pending lock")
@@ -289,6 +319,16 @@ impl Mpv {
         self.serial
     }
 
+    #[cfg(all(test, feature = "menubar"))]
+    pub(crate) async fn disconnect_for_test(&self) {
+        self.writer
+            .lock()
+            .await
+            .shutdown()
+            .await
+            .expect("close test IPC writer");
+    }
+
     /// Runs a command and returns its `data`.
     pub async fn command(&self, args: Value) -> Result<Value> {
         Ok(self.commands(&[args]).await?.remove(0))
@@ -298,6 +338,21 @@ impl Mpv {
     /// Request ids preserve reply identity even if mpv answers out of order;
     /// one timeout and the guards cover the entire batch, including cancel.
     async fn commands(&self, args: &[Value]) -> Result<Vec<Value>> {
+        self.submit(args).await?.wait().await
+    }
+
+    /// Finish the ordered write before returning. Transport can then wait for
+    /// the acknowledgment alongside new input, with the same cancellation guards.
+    pub(crate) async fn submit_command(
+        &self,
+        args: Value,
+    ) -> impl Future<Output = Result<()>> + use<> {
+        let written = self.submit(&[args]).await;
+        async move { written?.wait().await.map(|_| ()) }
+    }
+
+    async fn submit(&self, args: &[Value]) -> Result<Replies> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         let mut waiting = Vec::with_capacity(args.len());
         let mut guards = Vec::with_capacity(args.len());
         let mut lines = Vec::new();
@@ -316,28 +371,21 @@ impl Mpv {
             serde_json::to_writer(&mut lines, &json!({ "command": args, "request_id": id }))?;
             lines.push(b'\n');
         }
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout_at(deadline, async {
             self.writer
                 .lock()
                 .await
                 .write_all(&lines)
                 .await
-                .context("writing to mpv")?;
-            let mut results = Vec::with_capacity(waiting.len());
-            for receiver in waiting {
-                let reply = receiver.await.map_err(|_| anyhow!("mpv closed"))?;
-                match reply.get("error").and_then(Value::as_str) {
-                    Some("success") => {
-                        results.push(reply.get("data").cloned().unwrap_or(Value::Null));
-                    }
-                    Some(error) => bail!("mpv: {error}"),
-                    None => bail!("mpv: malformed reply"),
-                }
-            }
-            Ok(results)
+                .context("writing to mpv")
         })
         .await
-        .map_err(|_| anyhow!("mpv did not answer"))?
+        .map_err(|_| anyhow!("mpv did not answer"))??;
+        Ok(Replies {
+            deadline,
+            waiting,
+            _guards: guards,
+        })
     }
 
     pub async fn set(&self, property: &str, value: Value) -> Result<()> {
@@ -348,6 +396,24 @@ impl Mpv {
 
     pub async fn get(&self, property: &str) -> Result<Value> {
         self.command(json!(["get_property", property])).await
+    }
+
+    /// A rejected seek may race a gapless handoff. Only use the selected entry's clock.
+    pub(crate) async fn position_for(&self, entry: i64) -> Option<f64> {
+        let values = self
+            .commands(&[
+                json!(["get_property", "time-pos"]),
+                json!(["get_property", "playlist/0/id"]),
+                json!(["get_property", "playlist/0/playing"]),
+            ])
+            .await
+            .ok()?;
+        if values[1].as_i64() != Some(entry) || values[2].as_bool() != Some(true) {
+            return None;
+        }
+        values[0]
+            .as_f64()
+            .filter(|pos| pos.is_finite() && *pos >= 0.0)
     }
 
     /// Cache-only seeks cannot be repeated after the old stream is gone.

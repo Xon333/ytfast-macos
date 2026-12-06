@@ -73,19 +73,37 @@ impl Message {
 }
 
 /// Sends `message` to a running instance and waits (briefly) until it has
-/// been taken in. `false` when no instance answers.
-pub fn notify(runtime: &Path, message: &Message) -> bool {
-    let Ok(mut stream) = UnixStream::connect(runtime.join("ytfast.sock")) else {
-        return false;
+/// been taken in. A missing listener returns `Ok(false)`. After the command
+/// was written, an uncertain delivery is an error: retrying could toggle twice.
+pub fn notify(runtime: &Path, message: &Message) -> std::io::Result<bool> {
+    let stream = match UnixStream::connect(runtime.join("ytfast.sock")) {
+        Ok(stream) => stream,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            return Ok(false);
+        }
+        Err(error) => return Err(error),
     };
-    if stream.write_all(message.line().as_bytes()).is_err() {
-        return false;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    forward(stream, message)?;
+    Ok(true)
+}
+
+fn forward(mut stream: UnixStream, message: &Message) -> std::io::Result<()> {
+    stream.write_all(message.line().as_bytes())?;
+    // The newline completes the request. The listener may close immediately,
+    // before a sender could half-close its side on macOS.
+    match stream.read(&mut [0])? {
+        0 => Ok(()),
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "unexpected instance acknowledgement",
+        )),
     }
-    let _ = stream.shutdown(std::net::Shutdown::Write);
-    // The instance closes the connection after handing the message on.
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let _ = stream.read(&mut [0u8; 16]);
-    true
 }
 
 /// Claims the socket and forwards messages from later launches.
@@ -121,4 +139,28 @@ pub fn listen(
             }
         })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_requires_receipt_from_the_running_instance() {
+        let (sender, unresponsive) = UnixStream::pair().unwrap();
+        sender
+            .set_read_timeout(Some(Duration::from_millis(30)))
+            .unwrap();
+        let error = forward(sender, &Message::Toggle).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+        ));
+        let mut line = String::new();
+        BufReader::new(unresponsive).read_line(&mut line).unwrap();
+        assert_eq!(
+            line, "toggle\n",
+            "a command with uncertain delivery must not be sent twice"
+        );
+    }
 }
