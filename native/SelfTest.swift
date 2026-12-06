@@ -1,6 +1,7 @@
 import AppKit
 import CoreFoundation
 import Darwin
+import MediaPlayer
 
 final class TestAPI: PlayerAPI {
     var state = State()
@@ -15,6 +16,50 @@ private func verify(_ condition: @autoclosure () -> Bool, _ message: String = "A
         fputs("Native check failed at SelfTest.swift:\(line): \(message)\n", stderr)
         exit(1)
     }
+}
+
+private func pressSpace(in window: NSWindow, on responder: NSResponder, panel: PlayerPanel, throughApplication: Bool = false) {
+    verify(window.makeFirstResponder(responder) && window.firstResponder === responder, "could not focus \(responder)")
+    func event(_ type: NSEvent.EventType) -> NSEvent {
+        NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49)!
+    }
+    let down = event(.keyDown)
+    // Let tracking controls consume the release inside keyDown if needed.
+    let app = NSApplication.shared
+    app.postEvent(event(.keyUp), atStart: true)
+    if throughApplication {
+        app.sendEvent(down)
+    } else if let delivered = panel.routeKeyDown(down) {
+        // Use the installed monitor's handler, then the native window's
+        // responder chain. This isolates each key from other app shortcuts.
+        window.sendEvent(delivered)
+    }
+    if let release = app.nextEvent(matching: .keyUp, until: Date(), inMode: .default, dequeue: true) { window.sendEvent(release) }
+}
+
+private func verifyNowPlaying(_ controller: MenuApp, api: TestAPI) {
+    let original = api.state
+    let info = MPNowPlayingInfoCenter.default()
+    let commands = MPRemoteCommandCenter.shared()
+    func publish() { controller.refresh(); controller.updateNowPlaying() }
+    api.state.duration = 180; api.state.position = 41; api.state.playing = true
+    publish()
+    verify(info.nowPlayingInfo?[MPMediaItemPropertyTitle] as? String == api.state.track?.title)
+    verify(info.nowPlayingInfo?[MPMediaItemPropertyArtist] as? String == api.state.track?.artist)
+    verify(info.nowPlayingInfo?[MPMediaItemPropertyPlaybackDuration] as? Double == 180)
+    verify(info.nowPlayingInfo?[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? Double == 41)
+    verify(info.nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double == 1)
+    verify(commands.changePlaybackPositionCommand.isEnabled && commands.pauseCommand.isEnabled)
+    api.state.loading = true; api.state.playback_phase = "recovering"; publish()
+    verify(info.nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double == 0)
+    verify(info.nowPlayingInfo?[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? Double == 41)
+    verify(commands.nextTrackCommand.isEnabled && !commands.changePlaybackPositionCommand.isEnabled)
+    api.state.loading = false; api.state.playback_phase = nil; api.state.playing = false; publish()
+    verify(info.nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double == 0 && commands.playCommand.isEnabled)
+    api.state.track = nil; publish()
+    verify(info.nowPlayingInfo == nil && !commands.togglePlayPauseCommand.isEnabled && !commands.changePlaybackPositionCommand.isEnabled)
+    api.state = original; controller.refresh()
 }
 
 /// Production AppKit views with synthetic data. No browser or live account is
@@ -42,14 +87,62 @@ func selfTest() {
     controller.setup(); verify(controller.status === status, "exactly one status item")
     controller.refresh()
     let panel = controller.panel!
-    let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: PlayerPanel.width, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
+    let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: PlayerPanel.width, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
     panel.sizeChanged = { [weak window] size in window?.setContentSize(size) }
     window.contentView = panel.view; window.appearance = NSAppearance(named: .darkAqua)
-    window.makeKeyAndOrderFront(nil); panel.opened(); panel.view.layoutSubtreeIfNeeded()
+    app.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
+    let keyDeadline = Date().addingTimeInterval(3)
+    // The test runs before app.run(). Dispatch the WindowServer activation
+    // events that make this window the recipient of normal AppKit key events.
+    while !window.isKeyWindow, Date() < keyDeadline {
+        if let event = app.nextEvent(matching: .any, until: keyDeadline, inMode: .default, dequeue: true) { app.sendEvent(event) }
+    }
+    verify(window.isKeyWindow, "AppKit fixture window did not receive keyboard focus")
+    panel.opened(); panel.view.layoutSubtreeIfNeeded()
     let compactHeight = panel.preferredContentSize.height
     verify(!panel.browserExpanded && panel.search.isHidden && panel.rows.isEmpty, "startup must be compact")
     verify(!api.sent.contains { $0["op"] as? String == "browse" }, "compact startup must not fetch the library")
     verify(compactHeight == 196, "compact player must be 196 points tall")
+    let beforeKeyboard = api.sent.count
+    pressSpace(in: window, on: panel.shuffleButton, panel: panel, throughApplication: true)
+    verify(api.sent.dropFirst(beforeKeyboard).compactMap { $0["op"] as? String } == ["shuffle"], "focused Shuffle dispatched \(Array(api.sent.dropFirst(beforeKeyboard)))")
+    let beforePlayKey = api.sent.count
+    pressSpace(in: window, on: panel.playButton, panel: panel)
+    verify(api.sent.dropFirst(beforePlayKey).compactMap { $0["action"] as? String } == ["toggle"], "focused Play/Pause must act once")
+    pressSpace(in: window, on: panel.muteButton, panel: panel)
+    verify(api.last("volume")?["value"] as? Double == 0, "focused Mute must mute")
+    pressSpace(in: window, on: panel.accountButton, panel: panel)
+    verify(panel.showingAccount, "focused Account must open the account pane")
+    pressSpace(in: window, on: panel.accountButton, panel: panel)
+    verify(!panel.showingAccount && !panel.browserExpanded)
+    pressSpace(in: window, on: panel.searchButton, panel: panel)
+    verify(panel.browserExpanded && panel.search.currentEditor() != nil,
+        "focused Search must enter its editor (expanded \(panel.browserExpanded), hidden \(panel.search.isHidden), responder \(String(describing: window.firstResponder)))")
+    let searchEditor = panel.search.currentEditor() as! NSTextView
+    searchEditor.insertText("a", replacementRange: searchEditor.selectedRange())
+    pressSpace(in: window, on: searchEditor, panel: panel)
+    verify(panel.search.stringValue == "a ", "Space in the search editor must enter text")
+    panel.search.stringValue = ""; panel.searchNow(nil); panel.collapseBrowser()
+    pressSpace(in: window, on: panel.addButton, panel: panel)
+    verify(panel.location.song == api.state.track, "focused Add must retain the track to add")
+    panel.back(nil); panel.collapseBrowser()
+    var openedMore = false
+    let tracker = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { note in
+        guard let menu = note.object as? NSMenu, menu.items.contains(where: { $0.title == "Volume normalization" }) else { return }
+        openedMore = true; onMainRunLoop { menu.cancelTracking() }
+    }
+    pressSpace(in: window, on: panel.overflowButton, panel: panel)
+    NotificationCenter.default.removeObserver(tracker)
+    verify(openedMore, "focused More must open its menu")
+    verifyNowPlaying(controller, api: api)
+    api.state.duration = 11 * 3600; api.state.position = 5 * 3600; controller.refresh()
+    panel.view.layoutSubtreeIfNeeded()
+    verify(panel.elapsed.stringValue == "5:00:00" && panel.remaining.stringValue == "−6:00:00")
+    for label in [panel.elapsed, panel.remaining] {
+        verify(label.frame.width + 0.5 >= label.intrinsicContentSize.width, "hour-length time must fit")
+    }
+    verify(panel.seek.frame.width >= 100 && panel.preferredContentSize.height == 196)
+    api.state.duration = 240; api.state.position = 62; controller.refresh()
     panel.navigate(.library(0), remember: false)
     // NSButton.performClick runs AppKit's event loop. Drain startup callbacks
     // before measuring this particular action.
@@ -100,6 +193,9 @@ func selfTest() {
     controller.refresh(); panel.view.layoutSubtreeIfNeeded()
     let renderMilliseconds = (CFAbsoluteTimeGetCurrent() - began) * 1000
     verify(panel.table.numberOfRows == 1000)
+    let beforeTableKey = api.sent.count
+    pressSpace(in: window, on: panel.table, panel: panel)
+    verify(api.sent.dropFirst(beforeTableKey).compactMap { $0["action"] as? String } == ["toggle"], "Space in Music must toggle once")
     var liveRows = 0
     panel.table.enumerateAvailableRowViews { _, _ in liveRows += 1 }
     verify(liveRows > 0 && liveRows < 40, "AppKit instantiated \(liveRows) rows; expected 1–39 visible cells")
@@ -113,6 +209,34 @@ func selfTest() {
     panel.playButton.performClick(nil)
     verify(api.last("transport")?["action"] as? String == "toggle")
     api.state.loading = false
+    for (phase, status, action) in [("starting", "Starting…", "Cancel loading"), ("recovering", "Resuming…", "Cancel recovery"),
+            ("offline", "Waiting for network", "Cancel recovery"), ("buffering", "Buffering…", "Pause"), ("seeking", "Seeking…", "Pause")] {
+        api.state.loading = true; api.state.playback_phase = phase; controller.refresh()
+        verify(panel.playButton.accessibilityLabel() == action && panel.playbackStatus.stringValue == status, "incorrect action or status for \(phase)")
+        panel.view.layoutSubtreeIfNeeded()
+        verify(panel.playbackStatus.frame.width + 0.5 >= panel.playbackStatus.intrinsicContentSize.width, "playback status must fit")
+    }
+    api.state.loading = false; api.state.playback_phase = nil; controller.refresh()
+    verify(!panel.retryButton.isHidden && panel.retryButton.isEnabled)
+    let repair = SetupError(tool: "mpv", message: "mpv is missing.", command: "brew install mpv")
+    api.state.setup_error = repair; controller.refresh()
+    verify(panel.retryButton.isHidden && panel.messageLabel.stringValue.contains(repair.tool) && panel.messageDetailsButton.title == "Show fix")
+    let repairSelection = panel.table.selectedRow, repairTrack = panel.state.track
+    let beforeDetails = api.sent.count
+    panel.messageDetailsButton.performClick(nil)
+    verify(panel.messageDetails.isSelectable && panel.messageDetails.string.contains(repair.message))
+    verify((panel.messageDetails.string as NSString).substring(with: panel.messageDetails.selectedRange()) == repair.command, "the repair command must be ready to copy")
+    verify(window.firstResponder === panel.messageDetails && panel.state.track == repairTrack && panel.table.selectedRow == repairSelection)
+    panel.escape()
+    verify(panel.messageDetails.string.isEmpty && panel.browserExpanded && api.sent.count == beforeDetails, "reading setup details must preserve the queue and selection")
+    api.state.setup_error = nil; api.state.error = "Couldn't save changes"; api.state.playback_error = "The player stopped again."; controller.refresh()
+    verify(panel.playbackStatus.stringValue == "Playback stopped" && panel.playButton.accessibilityLabel() == "Play")
+    verify(panel.retryButton.isHidden && panel.messageLabel.stringValue == api.state.playback_error)
+    api.state.playback_error = nil; controller.refresh()
+    verify(panel.retryButton.isHidden && panel.messageLabel.stringValue == api.state.error)
+    api.state.error = nil; api.state.pages![0].loading = true; controller.refresh()
+    verify(!panel.retryButton.isHidden && !panel.retryButton.isEnabled, "in-flight library refresh must disable Retry library")
+    api.state.pages![0].loading = false; controller.refresh()
 
     panel.search.stringValue = "test song"; panel.searchNow(nil)
     verify(panel.location.key == "search:test song:")
@@ -122,12 +246,15 @@ func selfTest() {
     verify(panel.location.key == "search:test song:", "late page replies must not navigate")
     panel.back(nil); verify(panel.location.key == playlistKey)
 
-    api.state.signed_in = false; api.state.account = "Sign in to YouTube Music in your browser"
+    api.state.signed_in = false; api.state.profile = nil; api.state.account = "Sign in to YouTube Music in your browser"
     api.state.pages = []; controller.refresh()
     verify(panel.pages.isEmpty && panel.rows.isEmpty && !panel.search.isEnabled && !panel.addButton.isEnabled)
     let account = panel.makeMoreMenu()
     verify(account.items.contains { $0.title == "Open YouTube Music" && $0.isEnabled })
-    verify(panel.reconnectButton.isEnabled)
+    verify(panel.reconnectButton.isEnabled && panel.reconnectButton.title == "Connect")
+    let beforeConnect = api.sent.count
+    pressSpace(in: window, on: panel.reconnectButton, panel: panel)
+    verify(api.sent.dropFirst(beforeConnect).compactMap { $0["op"] as? String } == ["reconnect"], "focused Connect must own Space while signed out")
     api.state.account_checking = true; controller.refresh()
     verify(!panel.reconnectButton.isEnabled && panel.state.account_checking && panel.reconnectButton.title == "Connecting…")
     verify(!panel.nextButton.isEnabled && !panel.previousButton.isEnabled)
@@ -198,6 +325,11 @@ func selfTest() {
     let trackCell = panel.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as! MusicCell
     trackCell.showActions(true)
     verify(!trackCell.playActionButton.isHidden && !trackCell.addActionButton.isHidden)
+    api.state.loading = true; api.state.playback_phase = "buffering"; controller.refresh()
+    verify(panel.makeRowMenu(0)?.items.first?.title == "Pause" && trackCell.playActionButton.accessibilityLabel() == "Pause")
+    api.state.playback_phase = "recovering"; controller.refresh()
+    verify(panel.makeRowMenu(0)?.items.first?.title == "Cancel recovery" && trackCell.playActionButton.accessibilityLabel() == "Cancel recovery")
+    api.state.loading = false; api.state.playback_phase = nil; controller.refresh()
     let staleRowAction = panel.makeRowMenu(0)!.items.first!
     trackCell.addActionButton.performClick(nil)
     verify(panel.location.song?.id == "lmnopqrstuv", "row Add must capture that song")
@@ -321,9 +453,8 @@ func selfTest() {
     verify(!availableCell.playActionButton.isHovered, "hiding a reused button must clear hover")
     libraryRoot()
 
-    // Artifact screenshots are deliberately synthetic and only written on CI.
-    if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
-       let directory = ProcessInfo.processInfo.environment["YTFAST_UI_CAPTURE_DIR"] {
+    // Capture only synthetic views when the caller provides a directory.
+    if let directory = ProcessInfo.processInfo.environment["YTFAST_UI_CAPTURE_DIR"] {
         func capture(_ name: String, appearance: NSAppearance.Name) {
             window.appearance = NSAppearance(named: appearance)
             panel.view.layoutSubtreeIfNeeded(); window.displayIfNeeded()
@@ -351,6 +482,12 @@ func selfTest() {
         api.state.source = "Late nights"; controller.refresh()
         panel.collapseBrowser()
         capture("compact-dark.png", appearance: .darkAqua)
+        api.state.loading = true; api.state.playback_phase = "recovering"; controller.refresh()
+        capture("recovering-dark.png", appearance: .darkAqua)
+        api.state.loading = false; api.state.playback_phase = nil; api.state.playing = false; api.state.setup_error = repair
+        controller.refresh(); panel.messageDetailsButton.performClick(nil)
+        capture("setup-error-dark.png", appearance: .darkAqua)
+        api.state.setup_error = nil; api.state.playing = true; controller.refresh()
         api.state.shuffle = true; controller.refresh()
         capture("compact-shuffle-dark.png", appearance: .darkAqua)
         verify(panel.shuffleButton.title == "Shuffle On" && panel.shuffleButton.isOn)
@@ -419,6 +556,7 @@ func selfTest() {
     panel.closed(); window.orderOut(nil)
     let result: [String: Any] = ["result": "pass", "checks": ["prelaunch_wake", "one_status_item", "native_popover", "shuffle", "seek", "editable_only", "captured_song", "1000_scrollable_rows", "visible_cell_reuse", "refresh_preserves_content", "loading_can_pause", "search_dedup", "stale_result_navigation", "signed_out_gating", "actionable_signin", "reconnect_progress", "connecting_transport_gating", "single_profile_label", "missing_profile_not_substituted", "first_load_exposes_cancel", "warm_open_no_reload", "position_ticks_no_reload", "reopen_preserves_destination", "back_restores_search", "search_section_state", "selection_is_not_playback", "seek_tracking_stability", "seek_accounting_for_track_change", "volume_tracking_stability", "mute_restores_volume", "current_song_uses_transport", "inline_account", "search_focus_from_account", "control_hit_areas", "search_descendant_section_state", "library_section_sizing", "connect_hit_area", "inline_collection_play", "single_collection_navigation_row", "normalization_state_dispatch", "row_add_captures_song", "stale_row_action_account_boundary", "search_tab_navigation", "search_preserves_typed_spaces", "search_loading_viewport_stable", "search_history_preserves_draft", "marked_text_not_submitted", "marked_text_survives_snapshot", "search_back_resumes_debounce", "search_focus_resumes_debounce", "search_exits_add_without_write", "row_availability_without_reload", "reused_button_hover_reset"], "warm_open_ms": warmOpenMilliseconds, "warm_open_reloads": warmReloadDelta, "render_1000_rows_ms": renderMilliseconds, "instantiated_rows": liveRows, "player_library_height_pt": playerLibraryHeight, "collection_height_pt": collectionHeight, "compact_height_pt": compactHeight,
         "expanded_fixture_memory": expandedMemory, "collapsed_fixture_memory": memorySample(),
+        "recovery_ui_checks": ["compact_button_space", "focused_space_connect", "search_editor_space", "music_table_space", "long_times_fit", "phase_accessibility_and_fit", "current_row_menu_phase", "setup_fix_selectable", "repair_preserves_selection", "library_retry_matches_message", "now_playing_publisher"],
         "compact_checks": ["compact_initial_no_browse", "close_reopen_collapses", "active_page_release", "one_snapshot_owner", "launcher_toggle", "quality_in_more", "source_context_dispatch", "shuffle_before_playback", "shuffle_visible_mode", "round_primary_fill"]]
     print(String(decoding: try! JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]), as: UTF8.self))
     NSStatusBar.system.removeStatusItem(controller.status)

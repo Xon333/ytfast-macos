@@ -8,13 +8,13 @@
 
 ## Use
 
-The player opens compact: your song, the playing collection, transport and four library launchers. **Search / Playlists / Liked / Albums** expand only when selected. Click the selected launcher again to collapse; closing the popover always returns the next open to the compact player.
+The compact player shows the song, collection and playback state. During recovery, **Resuming…** or **Waiting for network** appears beside the collection. Use the stop button to cancel and keep your place. **Search / Playlists / Liked / Albums** expand only when selected. Click the selected launcher again to collapse; closing the popover always returns the next open to the compact player.
 
 **Shuffle On / Off** controls the current queue and future collections. It preserves the current song; a collection's Play action becomes Shuffle when enabled and starts at a random loaded song. Explicitly selecting a song still starts that song. Turn shuffle off to restore the collection's order. The mode is available before choosing music.
 
 OLED-black surfaces use [Oxocarbon](https://github.com/nyoom-engineering/oxocarbon.nvim)'s neutral, pink and green tokens, with no blue accents. Play/Pause stays circular. Codec, bitrate and available Premium metadata are in **More (⋯)**, not the player card. CI captures use synthetic music data.
 
-**Shortcuts:** `⌘F` search · `⌘R` refresh the expanded view · `Space` play/pause · `Return` activate a selected row · `Esc` back/collapse/close · `⌘Q` quit.
+Press **Space** to activate the focused button, including **Connect**. In the compact player, focus starts on Play/Pause when available. **⌘F** opens Search, **⌘R** refreshes the expanded view, **Return** activates the selected row, and **Esc** goes back or closes the player. **⌘Q** quits.
 
 ## Build from source
 
@@ -45,6 +45,8 @@ To install it in Applications, quit YTfast and copy `dist/YTfast.app` into `/App
 For build internals, see [architecture](docs/MACOS.md) and [contributor guidance](AGENTS.md).
 
 The app is ad-hoc signed, not notarized. If macOS blocks it, use **System Settings → Privacy & Security → Open Anyway**.
+
+If an audio tool needs attention, choose **Show fix**, copy the selected Homebrew command into Terminal and run it. Return to YTfast and press **Play** to retry the selected song.
 
 ## Connect YouTube Music
 

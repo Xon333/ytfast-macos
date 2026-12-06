@@ -5,6 +5,7 @@ import AppKit
 func finishSelfTest() {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
+    app.finishLaunching()
     let api = TestAPI()
     api.state.signed_in = true; api.state.account_checking = false
     api.state.account = "Fixture"; api.state.profile = "fixture"
@@ -16,19 +17,27 @@ func finishSelfTest() {
     let panel = controller.panel!
     precondition(controller.popover.behavior == .applicationDefined, "status toggle must have one dismissal owner")
     precondition(controller.dismissal.activeObserverCount == 0, "closed panel must have no dismissal monitors")
+    // Outside app.run(), the menu-bar server still needs a run-loop turn
+    // to place the status item. A zero-height anchor cannot show a popover.
+    let deadline = Date().addingTimeInterval(3)
+    while (controller.status.button?.window?.frame.height ?? 0) <= 0, Date() < deadline {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+    }
     controller.showPopover()
     precondition(controller.popover.isShown, "native popover did not open")
     let button = controller.status.button!
-    let frame = button.window!.convertToScreen(button.convert(button.bounds, to: nil))
-    let anchor = NSPoint(x: frame.midX, y: frame.midY)
     let before = api.sent.count
     for _ in 0..<20 {
         controller.dismissal.start()
         precondition(controller.dismissal.activeObserverCount == 4, "duplicate or missing dismissal observers")
         // Replay D1's ordering: outside-click processing before the anchor's
         // action. Both local and global routes must leave this click to it.
-        controller.dismissal.mouseDown(at: anchor, in: button.window)
-        controller.dismissal.mouseDown(at: anchor, in: nil)
+        // The menu-bar server can move an item while the test cycles it.
+        // Each event carries the current screen location of the button.
+        for eventWindow in [button.window, nil] {
+            let frame = button.window!.convertToScreen(button.convert(button.bounds, to: nil))
+            controller.dismissal.mouseDown(at: NSPoint(x: frame.midX, y: frame.midY), in: eventWindow)
+        }
         precondition(controller.popover.isShown, "anchor mouse-down must not auto-close before its toggle")
         button.performClick(nil)
         precondition(!controller.popover.isShown && controller.dismissal.activeObserverCount == 0, "anchor action must close once and remove observers")
@@ -46,6 +55,7 @@ func finishSelfTest() {
     window.removeChildWindow(child); child.orderOut(nil)
     controller.dismissal.applicationActivated(processIdentifier: ProcessInfo.processInfo.processIdentifier)
     precondition(controller.popover.isShown, "activating this app must not dismiss its panel")
+    let frame = button.window!.convertToScreen(button.convert(button.bounds, to: nil))
     let outside = NSPoint(x: frame.minX - 100, y: frame.minY - 100)
     controller.dismissal.mouseDown(at: outside, in: nil)
     precondition(!controller.popover.isShown && controller.dismissal.activeObserverCount == 0, "outside click must close and clean up")
