@@ -193,6 +193,19 @@ struct ResolvedAudio {
     live_status: Option<String>,
 }
 
+fn parse_ytdlp_output(output: std::process::Output) -> Result<Stream> {
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let line = stderr
+            .lines()
+            .rev()
+            .find(|l| l.contains("ERROR"))
+            .unwrap_or("yt-dlp failed");
+        bail!("{}", line.trim());
+    }
+    parse_audio(&output.stdout)
+}
+
 /// Validate the subprocess contract before handing a URL to the audio engine.
 /// Keep signed URLs and other subprocess output out of parse-error messages.
 fn parse_audio(stdout: &[u8]) -> Result<Stream> {
@@ -805,16 +818,7 @@ impl Resolver {
         let output = output
             .context("yt-dlp timed out")?
             .context("running yt-dlp")?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let line = stderr
-                .lines()
-                .rev()
-                .find(|l| l.contains("ERROR"))
-                .unwrap_or("yt-dlp failed");
-            bail!("{}", line.trim());
-        }
-        parse_audio(&output.stdout)
+        parse_ytdlp_output(output)
     }
 }
 
@@ -968,6 +972,42 @@ mod tests {
         drop(successor);
         assert!(!resolver.flights.lock().unwrap().contains_key("song"));
         assert!(task.await.unwrap_err().is_cancelled());
+    }
+
+    #[test]
+    fn ytdlp_reports_format_unavailable_even_with_playable_stdout() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::{ExitStatus, Output};
+
+        let stdout = format!("{}\tNA\n", audio_metadata()).into_bytes();
+        let format_error = "ERROR: [youtube] fixture: Requested format is not available. Use --list-formats for a list of available formats";
+        for (stderr, expected) in [
+            (
+                format!(
+                    "ERROR: earlier attempt failed\n  {format_error}  \r\nWARNING: trailing fixture diagnostic\n"
+                )
+                .into_bytes(),
+                format_error,
+            ),
+            (b"WARNING: malformed output \xff\n".to_vec(), "yt-dlp failed"),
+        ] {
+            let output = Output {
+                status: ExitStatus::from_raw(1 << 8),
+                stdout: stdout.clone(),
+                stderr,
+            };
+            assert_eq!(parse_ytdlp_output(output).unwrap_err().to_string(), expected);
+        }
+
+        let output = Output {
+            status: ExitStatus::from_raw(0),
+            stdout,
+            stderr: b"WARNING: fixture diagnostic\n".to_vec(),
+        };
+        assert_eq!(
+            parse_ytdlp_output(output).unwrap().audio.unwrap().format_id,
+            "774-1"
+        );
     }
 
     /// Exercises the installed upstream selector and output template, not a

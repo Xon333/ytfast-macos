@@ -90,37 +90,53 @@ fn database_filters_cookie_domains_on_label_boundaries() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn discovers_helium_profiles_with_helium_storage_key() {
+fn discovers_macos_cookie_layouts_with_their_own_keychain_services() {
     let config = std::env::temp_dir().join(format!("ytfast-auth-{:032x}", fastrand::u128(..)));
-    let profiles = [
-        ("Default", "net.imput.helium/Default/Cookies"),
-        ("Profile 1", "net.imput.helium/Profile 1/Network/Cookies"),
+    let browsers = [
+        ("Google/Chrome", "Google Chrome", "Chrome Safe Storage"),
+        ("BraveSoftware/Brave-Browser", "Brave", "Brave Safe Storage"),
+        ("Chromium", "Chromium", "Chromium Safe Storage"),
+        ("net.imput.helium", "Helium", "Helium Storage Key"),
     ];
-    for (_, relative) in profiles {
-        let cookies = config.join(relative);
-        crate::paths::private_dir(cookies.parent().unwrap()).unwrap();
-        std::fs::write(&cookies, []).unwrap();
+    let profiles = [
+        ("Default", "Network/Cookies"),
+        ("Profile 1", "Cookies"),
+        ("Profile 2", "Network/Cookies"),
+    ];
+    for (root, _, _) in browsers {
+        let browser = config.join(root);
+        for (profile, relative) in profiles {
+            let cookies = browser.join(profile).join(relative);
+            crate::paths::private_dir(cookies.parent().unwrap()).unwrap();
+            std::fs::write(cookies, []).unwrap();
+        }
+        std::fs::write(browser.join("Default/Cookies"), []).unwrap();
+        crate::paths::private_dir(&browser.join("Profile 1/Network/Cookies")).unwrap();
+        crate::paths::private_dir(&browser.join("Profile 3")).unwrap();
     }
-    crate::paths::private_dir(&config.join("net.imput.helium/Profile 2")).unwrap();
+    crate::paths::private_dir(&config.join("Helium/Default")).unwrap();
+    std::fs::write(config.join("Helium/Default/Cookies"), []).unwrap();
 
     let candidates = candidates_in(&config);
     std::fs::remove_dir_all(&config).unwrap();
-    let candidates = candidates.expect("discover Helium profiles");
+    let candidates = candidates.expect("discover supported macOS profiles");
 
     assert_eq!(
         candidates.len(),
-        profiles.len(),
-        "only profiles with cookies"
+        browsers.len() * profiles.len(),
+        "only supported browser roots with cookie files"
     );
-    for (profile, relative) in profiles {
-        let id = format!("net.imput.helium/{profile}");
-        let candidate = candidates
-            .iter()
-            .find(|candidate| candidate.id() == id)
-            .unwrap_or_else(|| panic!("missing Helium profile {id}"));
-        assert_eq!(candidate.label(), format!("Helium ({profile})"));
-        assert_eq!(candidate.cookies, config.join(relative));
-        assert_eq!(candidate.browser.keyring, "Helium Storage Key");
+    for (root, name, keyring) in browsers {
+        for (profile, relative) in profiles {
+            let id = format!("{root}/{profile}");
+            let candidate = candidates
+                .iter()
+                .find(|candidate| candidate.id() == id)
+                .unwrap_or_else(|| panic!("missing profile {id}"));
+            assert_eq!(candidate.label(), format!("{name} ({profile})"));
+            assert_eq!(candidate.cookies, config.join(&id).join(relative));
+            assert_eq!(candidate.browser.keyring, keyring, "{id}");
+        }
     }
 }
 
@@ -159,25 +175,77 @@ fn macos_keychain_lookup_contract() {
     };
     security(&["create-keychain", "-p", "fixture-only"]);
     security(&["unlock-keychain", "-p", "fixture-only"]);
-    security(&[
-        "add-generic-password",
-        "-s",
-        "Helium Storage Key",
-        "-a",
-        "ytfast-fixture",
-        "-w",
-        "synthetic-only",
-        "-T",
-        "/usr/bin/security",
-    ]);
+    let add_password = |service, password| {
+        security(&[
+            "add-generic-password",
+            "-s",
+            service,
+            "-a",
+            "ytfast-fixture",
+            "-w",
+            password,
+            "-T",
+            "/usr/bin/security",
+        ]);
+    };
+    // Schema 24 ciphertext generated with Python hashlib and OpenSSL.
+    for (relative, encrypted) in [
+        (
+            "net.imput.helium/Default/Network/Cookies",
+            "7631305163402b79c7b10bc8b6d4fd1dd44f203aab0fd7b3c6278a320d48ef217ad1d5ac10030e2c4635b72da881283dba7d33",
+        ),
+        (
+            "Chromium/Default/Cookies",
+            "76313087667677a2650e763fe658418a206c2127692cac317b1ecb4693095f20b58520251a25998ab22c7708cac9c0b2f2713582dcd39df6258d569e9abfdf0015eb67",
+        ),
+    ] {
+        let cookies = fixture.0.join(relative);
+        crate::paths::private_dir(cookies.parent().unwrap()).unwrap();
+        write_cookie_fixture(&cookies, "", &bytes(encrypted));
+    }
 
-    let helium = BROWSERS
-        .iter()
-        .find(|browser| browser.dir == "net.imput.helium")
-        .expect("Helium is a supported macOS browser");
-    let key = mac_keyring_password(helium.keyring, Some(&path)).expect("read synthetic key");
-    assert_eq!(key, b"synthetic-only");
-    assert!(mac_keyring_password("Helium Safe Storage", Some(&path)).is_err());
+    let load = |preferred, expected_service| {
+        let mut candidates = candidates_in(&fixture.0).unwrap();
+        candidates.sort_by_key(|candidate| candidate.id() != "net.imput.helium/Default");
+        let mut looked_up = Vec::new();
+        let (session, profiles) = load_candidates(candidates, preferred, |service| {
+            looked_up.push(service.to_owned());
+            mac_keyring_password(service, Some(&path))
+        });
+        assert_eq!(profiles.len(), 2);
+        assert_eq!(looked_up, [expected_service]);
+        session
+    };
+
+    add_password("Chromium Safe Storage", "synthetic-chromium");
+    let chromium = load(Some("Chromium/Default"), "Chromium Safe Storage").unwrap();
+    assert_eq!(chromium.sapisid(), Some("fixture-chromium"));
+    let helium = "net.imput.helium/Default";
+    for preferred in [None, Some(helium)] {
+        let error = load(preferred, "Helium Storage Key").unwrap_err();
+        assert!(error.to_string().contains("No other account was selected"));
+    }
+    add_password("Helium Storage Key", "synthetic-helium");
+    let selected = load(Some(helium), "Helium Storage Key").unwrap();
+    assert_eq!(selected.profile, helium);
+    assert_eq!(selected.sapisid(), Some("fixture-helium"));
+    assert_ne!(selected.cache_scope(), chromium.cache_scope());
+}
+
+fn write_cookie_fixture(path: &Path, value: &str, encrypted: &[u8]) {
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE meta (key TEXT, value TEXT);
+        INSERT INTO meta VALUES ('version', '24');
+        CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB,
+                              path TEXT, expires_utc INTEGER, is_secure INTEGER);",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO cookies VALUES ('.youtube.com', 'SAPISID', ?1, ?2, '/', 0, 1)",
+        rusqlite::params![value, encrypted],
+    )
+    .unwrap();
 }
 
 #[test]
@@ -185,16 +253,8 @@ fn selected_profile_never_falls_back_to_a_different_account() {
     let directory = std::env::temp_dir().join(format!("ytfast-auth-{:032x}", fastrand::u128(..)));
     crate::paths::private_dir(&directory).unwrap();
     let path = directory.join("Cookies");
-    let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch(
-        "CREATE TABLE meta (key TEXT, value TEXT);
-        INSERT INTO meta VALUES ('version', '24');
-        CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB,
-                              path TEXT, expires_utc INTEGER, is_secure INTEGER);
-        INSERT INTO cookies VALUES ('.youtube.com', 'SAPISID', 'synthetic', x'', '/', 0, 1);",
-    )
-    .unwrap();
-    drop(db);
+    write_cookie_fixture(&path, "synthetic", &[]);
+    let no_keyring = |service: &str| panic!("unexpected lookup for {service}");
     let candidate = || Candidate {
         browser: &BROWSERS[0],
         profile: "Default".into(),
@@ -202,7 +262,8 @@ fn selected_profile_never_falls_back_to_a_different_account() {
         modified: SystemTime::UNIX_EPOCH,
     };
     let id = candidate().id();
-    let (missing, profiles) = load_candidates(vec![candidate()], Some("removed/profile"));
+    let (missing, profiles) =
+        load_candidates(vec![candidate()], Some("removed/profile"), no_keyring);
     assert!(missing.unwrap_err().to_string().contains("unavailable"));
     assert_eq!(profiles[0].id, id);
     let unavailable = Candidate {
@@ -211,7 +272,7 @@ fn selected_profile_never_falls_back_to_a_different_account() {
         ..candidate()
     };
     let preferred = unavailable.id();
-    let (denied, _) = load_candidates(vec![candidate(), unavailable], Some(&preferred));
+    let (denied, _) = load_candidates(vec![candidate(), unavailable], Some(&preferred), no_keyring);
     assert!(denied.unwrap_err().to_string().contains("Profile 1"));
     let (selected, _) = load_candidates(
         vec![
@@ -222,6 +283,7 @@ fn selected_profile_never_falls_back_to_a_different_account() {
             },
         ],
         Some(&id),
+        no_keyring,
     );
     assert_eq!(selected.unwrap().profile, id);
     std::fs::remove_dir_all(directory).unwrap();

@@ -22,6 +22,49 @@ pub(crate) fn write_silent_wav(path: &Path, seconds: u32) {
     std::fs::write(path, wav).unwrap();
 }
 
+#[cfg(feature = "menubar")]
+#[test]
+fn native_command_disables_each_builtin_script_after_the_embedding_profile() {
+    let command = Mpv::launch_command(Path::new("fixture.sock"), 70.0);
+    let args: Vec<_> = command
+        .as_std()
+        .get_args()
+        .map(|arg| arg.to_str().unwrap())
+        .collect();
+    let profile = args
+        .iter()
+        .position(|arg| *arg == "--profile=libmpv")
+        .expect("native command must use the libmpv profile");
+    for name in [
+        "load-scripts",
+        "load-stats-overlay",
+        "load-console",
+        "load-commands",
+        "load-auto-profiles",
+        "load-select",
+        "load-positioning",
+        "load-context-menu",
+    ] {
+        let option = format!("--{name}");
+        let disabled = format!("{option}=no");
+        let overrides: Vec<_> = args
+            .iter()
+            .enumerate()
+            .filter(|&(_, arg)| {
+                arg.split('=').next() == Some(option.as_str())
+                    || arg.strip_prefix("--no-") == Some(name)
+            })
+            .collect();
+        assert_eq!(overrides.len(), 1, "{name} must have one explicit override");
+        let (index, value) = overrides[0];
+        assert!(
+            index > profile,
+            "{name} must override the embedding profile"
+        );
+        assert_eq!(*value, disabled);
+    }
+}
+
 /// Local PCM fixtures exercise the same mpv subprocess/IPC code as production.
 /// No browser, network, account write, or paid service participates.
 #[tokio::test]
