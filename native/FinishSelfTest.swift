@@ -6,7 +6,8 @@ func finishSelfTest() {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     app.finishLaunching()
-    verifyBridgeDispatch()
+    verifyBridgeDispatch(invalidFirstReply: false)
+    verifyBridgeDispatch(invalidFirstReply: true)
     let api = TestAPI()
     api.state.signed_in = true; api.state.account_checking = false
     api.state.account = "Fixture"; api.state.profile = "fixture"
@@ -84,7 +85,7 @@ func finishSelfTest() {
     verifyThemes(controller, api: api, suite: suite)
     controller.dismissal.stop()
     NSStatusBar.system.removeStatusItem(controller.status)
-    fputs("Native finish checks: PASS (20 anchor-order cycles, dismissal routes, observer cleanup, five theme menu actions, saved theme, light/dark chrome and contrast)\n", stderr)
+    fputs("Native finish checks: PASS (bridge dispatch after valid and invalid polls, 20 anchor-order cycles, dismissal routes, observer cleanup, five theme menu actions, saved theme, light/dark chrome and contrast)\n", stderr)
 }
 
 private func verifyThemes(_ controller: MenuApp, api: TestAPI, suite: String) {
@@ -194,21 +195,25 @@ private func verifyThemes(_ controller: MenuApp, api: TestAPI, suite: String) {
 
 /// Block the first bridge call until the event-tracking run loop services a
 /// control and several wakes. Replies use the production queue and JSON codec.
-private func verifyBridgeDispatch() {
+private func verifyBridgeDispatch(invalidFirstReply: Bool) {
     let release = DispatchSemaphore(value: 0)
     var calls: [String] = []
     let api = CoreAPI { json in
         precondition(!Thread.isMainThread, "catalogue decoding and the Rust bridge must stay off AppKit")
         let request = try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
         calls.append(request["op"] as! String)
-        if calls.count == 1 { precondition(release.wait(timeout: .now() + 3) == .success, "UI blocked by bridge") }
+        if calls.count == 1 {
+            verify(release.wait(timeout: .now() + 3) == .success, "UI blocked by the first poll")
+            if invalidFirstReply { return Data() }
+        }
         var state = State()
         state.position = Double(calls.count)
         return try! JSONEncoder().encode(state)
     }
     let controller = MenuApp(api: api, testing: true)
-    controller.setup(); controller.refresh()
+    controller.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
     onMainRunLoop {
+        verify(controller.panel != nil && controller.state.position == 0, "the native player must start before the first reply")
         controller.refresh(); controller.refresh()
         controller.send(["op": "transport", "action": "pause"])
         release.signal()

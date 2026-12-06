@@ -322,12 +322,13 @@ pub fn load_with_profiles(preferred: Option<&str>) -> (Result<Session>, Vec<Prof
         }
         Err(error) => return (Err(error), Vec::new()),
     };
-    load_candidates(candidates, preferred)
+    load_candidates(candidates, preferred, keyring_password)
 }
 
 fn load_candidates(
     candidates: Vec<Candidate>,
     preferred: Option<&str>,
+    mut password: impl FnMut(&str) -> Result<Vec<u8>>,
 ) -> (Result<Session>, Vec<Profile>) {
     let selected_exists = preferred.is_none_or(|id| candidates.iter().any(|c| c.id() == id));
     let mut profiles = Vec::new();
@@ -345,7 +346,8 @@ fn load_candidates(
         }
         // Stop on the first selected/readable sign-in source or error. A
         // denied key must never silently choose another account.
-        match rows.and_then(|(version, rows)| read_profile(candidate, version, rows)) {
+        match rows.and_then(|(version, rows)| read_profile(candidate, version, rows, &mut password))
+        {
             Ok(None) => {}
             result => session = Some(result.map(|session| session.expect("selected session"))),
         }
@@ -427,7 +429,12 @@ fn cookie_access_message(candidate: &Candidate) -> String {
     format!("Can't read {} cookies", candidate.label())
 }
 
-fn read_profile(candidate: &Candidate, version: i64, rows: Vec<Row>) -> Result<Option<Session>> {
+fn read_profile(
+    candidate: &Candidate,
+    version: i64,
+    rows: Vec<Row>,
+    password: impl FnOnce(&str) -> Result<Vec<u8>>,
+) -> Result<Option<Session>> {
     if !has_signin(&rows) {
         return Ok(None);
     }
@@ -437,7 +444,7 @@ fn read_profile(candidate: &Candidate, version: i64, rows: Vec<Row>) -> Result<O
     let (prefix, iterations) = (b"v11", 1);
     let key = if rows.iter().any(|r| r.3.starts_with(prefix)) {
         Some(derive_key(
-            &keyring_password(candidate.browser.keyring)?,
+            &password(candidate.browser.keyring)?,
             iterations,
         ))
     } else {

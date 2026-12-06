@@ -130,16 +130,9 @@ const NATIVE_OPTIONS: &[&str] = &[
 ];
 
 impl Mpv {
-    /// Starts a process; its events arrive on `events` tagged with its
-    /// [`serial`](Self::serial).
-    pub async fn spawn(
-        socket: &Path,
-        volume: f64,
-        events: mpsc::UnboundedSender<(u64, MpvEvent)>,
-    ) -> Result<Arc<Self>> {
-        let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
-        let _ = std::fs::remove_file(socket);
-        let mut child = tokio::process::Command::new(crate::platform::tool("mpv"))
+    fn launch_command(socket: &Path, volume: f64) -> tokio::process::Command {
+        let mut command = tokio::process::Command::new(crate::platform::tool("mpv"));
+        command
             .args([
                 "--idle=yes",
                 "--no-video",
@@ -170,7 +163,20 @@ impl Mpv {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
+            .kill_on_drop(true);
+        command
+    }
+
+    /// Starts a process; its events arrive on `events` tagged with its
+    /// [`serial`](Self::serial).
+    pub async fn spawn(
+        socket: &Path,
+        volume: f64,
+        events: mpsc::UnboundedSender<(u64, MpvEvent)>,
+    ) -> Result<Arc<Self>> {
+        let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+        let _ = std::fs::remove_file(socket);
+        let mut child = Self::launch_command(socket, volume)
             .spawn()
             .context("starting mpv")?;
         let stream = connect(socket, &mut child).await?;

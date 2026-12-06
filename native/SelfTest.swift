@@ -133,6 +133,24 @@ func selfTest() {
     searchEditor.insertText("a", replacementRange: searchEditor.selectedRange())
     pressSpace(in: window, on: searchEditor, panel: panel)
     verify(panel.search.stringValue == "a ", "Space in the search editor must enter text")
+    let beforeRecovery = api.state
+    let beforeRecoveryKeys = api.sent.count
+    let caret = NSRange(location: 1, length: 0)
+    searchEditor.setSelectedRange(caret)
+    for phase in ["recovering", "offline", "recovering", nil] as [String?] {
+        api.state.playback_phase = phase
+        api.state.loading = phase != nil
+        api.state.playing = phase == nil
+        controller.refresh()
+        verify(window.firstResponder === searchEditor && panel.search.currentEditor() === searchEditor,
+            "recovery snapshots must keep focus in the search editor")
+        verify(searchEditor.selectedRange() == caret && searchEditor.string == "a ",
+            "recovery snapshots must preserve the draft and caret")
+    }
+    pressSpace(in: window, on: searchEditor, panel: panel)
+    verify(searchEditor.string == "a  " && api.sent.dropFirst(beforeRecoveryKeys).allSatisfy { $0["op"] as? String == "poll" },
+        "Space must still edit the draft after recovery")
+    api.state = beforeRecovery; controller.refresh()
     panel.search.stringValue = ""; panel.searchNow(nil); panel.collapseBrowser()
     pressSpace(in: window, on: panel.addButton, panel: panel)
     verify(panel.location.song == api.state.track, "focused Add must retain the track to add")
@@ -661,7 +679,7 @@ func selfTest() {
     let result: [String: Any] = ["result": "pass", "checks": ["prelaunch_wake", "one_status_item", "native_popover", "shuffle", "seek", "editable_only", "captured_song", "1000_scrollable_rows", "visible_cell_reuse", "refresh_preserves_content", "loading_can_pause", "search_dedup", "stale_result_navigation", "signed_out_gating", "actionable_signin", "reconnect_progress", "connecting_transport_gating", "single_profile_label", "missing_profile_not_substituted", "first_load_exposes_cancel", "warm_open_no_reload", "position_ticks_no_reload", "reopen_preserves_destination", "back_restores_search", "search_section_state", "selection_is_not_playback", "seek_tracking_stability", "seek_accounting_for_track_change", "volume_tracking_stability", "mute_restores_volume", "current_song_uses_transport", "inline_account", "search_focus_from_account", "control_hit_areas", "search_descendant_section_state", "library_section_sizing", "connect_hit_area", "inline_collection_play", "single_collection_navigation_row", "normalization_state_dispatch", "row_add_captures_song", "stale_row_action_account_boundary", "search_tab_navigation", "search_preserves_typed_spaces", "search_loading_viewport_stable", "search_history_preserves_draft", "marked_text_not_submitted", "marked_text_survives_snapshot", "search_back_resumes_debounce", "search_focus_resumes_debounce", "search_exits_add_without_write", "row_availability_without_reload", "reused_button_hover_reset"], "warm_open_ms": warmOpenMilliseconds, "warm_open_reloads": warmReloadDelta, "render_1000_rows_ms": renderMilliseconds, "draw_1000_rows_ms": drawMilliseconds, "instantiated_rows": liveRows, "player_library_height_pt": playerLibraryHeight, "collection_height_pt": collectionHeight, "compact_height_pt": compactHeight,
         "expanded_fixture_memory": expandedMemory, "collapsed_fixture_memory": memorySample(),
         "latency_ui_checks": ["stable_seek_geometry", "expanded_compact_title_fit", "collection_row_action_fit", "explicit_row_intent", "late_seek_echo", "failed_seek_restores_position", "coalesced_volume_drag", "late_volume_echo"],
-        "recovery_ui_checks": ["compact_button_space", "focused_space_connect", "search_editor_space", "music_table_space", "long_times_fit", "phase_accessibility_and_fit", "current_row_menu_phase", "setup_fix_selectable", "repair_preserves_selection", "library_retry_matches_message", "now_playing_publisher"],
+        "recovery_ui_checks": ["compact_button_space", "focused_space_connect", "search_editor_space", "search_focus_through_recovery", "music_table_space", "long_times_fit", "phase_accessibility_and_fit", "current_row_menu_phase", "setup_fix_selectable", "repair_preserves_selection", "library_retry_matches_message", "now_playing_publisher"],
         "compact_checks": ["compact_initial_no_browse", "close_reopen_collapses", "active_page_release", "one_snapshot_owner", "launcher_toggle", "quality_in_more", "source_context_dispatch", "shuffle_before_playback", "shuffle_visible_mode", "round_primary_fill"]]
     print(String(decoding: try! JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]), as: UTF8.self))
     NSStatusBar.system.removeStatusItem(controller.status)

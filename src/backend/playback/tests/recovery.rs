@@ -516,6 +516,39 @@ async fn death_during_buffering_or_seeking_resumes_once() {
 }
 
 #[tokio::test]
+async fn replaced_player_events_cannot_change_recovery_with_a_reused_entry_id() {
+    let (mut worker, _dir, _) = playing().await;
+    let retired = worker.mpv.as_ref().unwrap().serial();
+    worker.deck_event(retired, MpvEvent::Died).await;
+
+    let (replacement, mut commands) = Mpv::test_ipc(ENTRY);
+    let active = replacement.serial();
+    resolved(&mut worker, replacement).await;
+    assert_load(&mut commands, Some(OFFSET));
+
+    // Both players assigned ENTRY to their first file. Only the replacement's
+    // restart may clear recovery and only its properties may update the clock.
+    for serial in [retired, active] {
+        worker
+            .deck_event(serial, MpvEvent::PlaybackRestart { entry: ENTRY })
+            .await;
+        assert_eq!(worker.state.loading, serial == retired);
+    }
+    let position = |seconds| MpvEvent::Property {
+        entry: ENTRY,
+        name: "time-pos".into(),
+        data: json!(seconds),
+    };
+    worker.deck_event(active, position(OFFSET + 2.0)).await;
+    worker.deck_event(retired, position(0.0)).await;
+    worker.deck_event(retired, MpvEvent::Died).await;
+    assert_eq!(worker.state.position, OFFSET + 2.0);
+    assert_eq!(worker.current().unwrap().video_id, TRACK);
+    assert_eq!(worker.mpv.as_ref().unwrap().serial(), active);
+    assert!(worker.state.playing && !worker.state.loading);
+}
+
+#[tokio::test]
 async fn paused_failure_waits_for_play_at_the_saved_position() {
     for died in [true, false] {
         let (mut worker, _dir, _) = playing().await;
