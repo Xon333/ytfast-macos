@@ -490,8 +490,15 @@ fn read_profile(candidate: &Candidate, version: i64, rows: Vec<Row>) -> Result<O
 
 #[cfg(target_os = "macos")]
 fn keyring_password(service: &str) -> Result<Vec<u8>> {
-    let output = Command::new("/usr/bin/security")
-        .args(["find-generic-password", "-w", "-s", service])
+    mac_keyring_password(service, None)
+}
+
+#[cfg(target_os = "macos")]
+fn mac_keyring_password(service: &str, keychain: Option<&Path>) -> Result<Vec<u8>> {
+    let mut command = Command::new("/usr/bin/security");
+    command.args(["find-generic-password", "-w", "-s", service]);
+    command.args(keychain);
+    let output = command
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()

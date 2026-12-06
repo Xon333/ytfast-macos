@@ -276,7 +276,7 @@ def run(args, work):
     subprocess.run(["xcrun", "clang", "-O2", "-Wall", "-Wextra",
                     SCRIPTS / "macos-perf-observe.c", "-o", observer,
                     "-framework", "CoreAudio", "-framework", "CoreGraphics",
-                    "-framework", "CoreFoundation"], check=True, timeout=30)
+                    "-framework", "ApplicationServices"], check=True, timeout=30)
     binary = args.app / "Contents/MacOS/ytfast"
     bundle = plistlib.loads((args.app / "Contents/Info.plist").read_bytes())
     version = output(args.mpv, "--version").splitlines()[0]
