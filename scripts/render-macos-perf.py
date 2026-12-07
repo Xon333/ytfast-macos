@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the M1 Pro benchmark CSV as three self-contained SVGs."""
+"""Render the macOS benchmark CSV as three self-contained SVGs."""
 
 import argparse
 from collections import defaultdict
@@ -173,7 +173,7 @@ def render(title, subtitle, panels, trials, workload):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("samples", type=Path, help="write SVGs beside this CSV")
-    parser.add_argument("--workload", default="M1 Pro local Opus", help="chip and workload label")
+    parser.add_argument("--workload", default="MacBook Pro (14-inch, 2021) · Local Opus", help="device and workload label")
     args = parser.parse_args()
     trials = read_trials(args.samples)
     if not trials:

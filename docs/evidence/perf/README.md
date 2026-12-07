@@ -1,98 +1,40 @@
-# M1 Pro native playback measurements
+# Native playback measurements
 
-This comparison uses an Apple M1 Pro MacBookPro18,3 with macOS 27.2.1
-(26B131), AC power and a logged-in desktop. Both ad-hoc-signed packages were
-built with `scripts/build-macos.sh` and Rust 1.100.1. The baseline uses PR #16
-commit `d3395b92`. Each trial JSON records the package source revision and
-executable hash, the collector and observer hashes, and the media and mpv hashes.
+The **MacBook Pro (14-inch, 2021)** (Apple M1 Pro, `MacBookPro18,3`) ran macOS 27.2.1 (26B131) on AC with a logged-in desktop. Both ad-hoc-signed packages used Rust 1.100.1 and `scripts/build-macos.sh`. The baseline is PR #16 commit `d3395b92`. Each trial JSON records source revision and hashes for the binary, collector, observer, mpv and media.
 
-The app plays a generated 240-second, 48 kHz stereo Opus file at a target
-256 kbps using mpv 0.42.0 and the unmuted built-in speakers. YTfast uses a
-temporary signed-out home and a seeded local stream. The sandbox blocks
-internet access and the user's browser directories. The two separate Rust
-transport fixtures use **null output** and are outside this comparison.
+## Local playback
 
-The local charts use one complete baseline/candidate pair. Other attempts lost
-their required popover state. The paired evidence excludes those attempts and
-the unmatched second candidate trial.
+The app played a generated 240-second, 48 kHz stereo Opus file (256 kbps target) through mpv 0.42.0 and unmuted built-in speakers. A temporary signed-out home and sandbox excluded the user’s browser directories and network. Two separate Rust fixtures used null audio output.
 
-## Charts
+[CPU, wakeups and Energy Impact](process-cost.svg) · [RSS and footprint](process-memory.svg) · [Compositor, GPU and power](graphics-power.svg) · [Raw CSV](samples.csv)
 
-[Process CPU, wakeups and Energy Impact](process-cost.svg) ·
-[RSS and physical footprint](process-memory.svg) ·
-[Compositor, GPU and power](graphics-power.svg) · [Raw CSV](samples.csv)
+One matched pair passed all four phases. The charts exclude incomplete runs and an unmatched second candidate trial.
 
-## Capture
+1. **Idle.** Start a fresh app with a restored selection, closed popover and no mpv child.
+2. **Playback.** Play the tone with the popover closed.
+3. **Recovery.** With the popover closed, stop the verified private mpv child 1.5 s after sampling starts. Verify a replacement, a resumed position within two seconds and a live speaker route.
+4. **Popover.** Keep the compact player open while the replacement plays.
 
-Each trial starts a fresh app and samples four phases in this order.
+The probe waits five seconds after launch, Play and Show. Each phase has six consecutive three-second `powermetrics` intervals. It checks visibility and position before and after each window, and checks the output route through CoreAudio. A failed phase discards the trial. Stack samples run separately.
 
-1. **Idle.** The app has a restored selection. YTfast is hidden and has no mpv
-   child.
-2. **Playback.** The app plays the tone with the popover closed.
-3. **Recovery.** With the popover closed, the probe kills the verified private mpv
-   child 1.5 seconds after it launches the sampler. It verifies a replacement
-   child, a resumed position within two seconds, and a live speaker route.
-4. **Popover.** The compact popover stays open while the replacement plays.
+- App CPU (% of one core) and wakeups/s use phase-wide process counter deltas. The local JSON retains Mach ticks. The charts use 125 ns per three ticks. Collector hashes identify the original capture in `290f193`. The observer now converts ticks at collection time.
+- Per-interval rates and power use `powermetrics`, which can omit quiet tasks. Apple Energy Impact is a score per second. WindowServer serves the desktop. CPU/GPU residency and CPU/GPU/ANE rails cover the Mac. The rail readings exclude the display and other loads.
+- RSS uses `ps` and footprint uses `footprint`. Two snapshots bracket each power window. Recovery starts with the old mpv and ends with its replacement. The first interval may group the exiting child with other dead tasks. The mpv columns use work attributed to identified children.
+- Bars show the median of trial medians. Each dot is one trial median. Blank values indicate an unavailable process or counter.
 
-The probe waits five seconds after launch, Play and Show before the respective
-windows. Each phase has six consecutive three-second `powermetrics` intervals.
-The probe verifies popover visibility and playback before and after each window.
-It verifies the output route through CoreAudio's Hardware Abstraction Layer.
-Any trial that fails a phase check is discarded in full. Stack sampling runs
-separately from these windows.
-
-Process CPU is a percentage of one core. Wakeups are interrupts and package idle
-wakeups per second. App CPU and wakeup charts use macOS process counter deltas
-across the whole phase. The per-interval process and power data come from
-`powermetrics`, which can omit quiet tasks. Apple's Energy Impact is a score per
-second. WindowServer serves the whole desktop. GPU active residency,
-CPU active residency and the reported CPU/GPU/ANE rails cover the whole Mac.
-Rail readings exclude the display and other system loads.
-
-The local JSON preserves the captured Mach tick counters. The published CPU
-values apply the M1 Pro clock conversion of 125 nanoseconds per three ticks.
-The recorded collector hashes refer to the original capture in `290f193`.
-The current observer applies the conversion at collection time.
-
-RSS comes from `ps`. Physical footprint comes from `footprint`. The two memory
-snapshots per phase sit just outside the power window. Recovery records the old
-child at the start and the replacement at the end. In the first recovery interval
-Apple can aggregate the exiting child's work with other dead tasks. The mpv
-columns report only work that the sampler attributes to an identified child.
-The chart bars show the median of trial medians. Each dot is one trial median.
-Blank fields mean a process or counter was unavailable.
-
-These short, local runs cover the compact popover and a synthetic child exit.
-Expanded-library use, acoustic continuity, battery drain and per-process GPU
-time still need direct measurements.
+These windows cover compact-player operation and a synthetic child exit. Expanded-library use, acoustic continuity, battery drain and per-process GPU time still need direct measurements. [Results and limits](../../CURRENT.md#matched-playback-measurements)
 
 ## YouTube network playback
 
-The M4 signed-in run stopped before playback. The isolated baseline produced no
-session export in either the 14-second attempt or the 20-second diagnostic.
-The diagnostic observed no Keychain lookup process. Non-interactive sudo on M4
-required a password. The test stopped and removed its staging files, runtime,
-processes and lock.
+The **MacBook Air (13-inch, M4, 2025)** (Apple M4, `Mac16,12`) signed-in trial stopped before playback. No session export appeared within 14 seconds or during a 20-second diagnostic. The diagnostic found no Keychain lookup process. Non-interactive sudo required a password. The staging files, runtime, processes and lock were removed.
 
-The separate M1 Pro fallback used the public Big Buck Bunny recording
-`aqz-KE-bpKQ` while signed out. Each build played directly from a YouTube media
-server over HTTPS. Both used the same mpv binary, CoreAudio and unmuted built-in
-speakers. Each arm took four three-second readings with the popover closed.
-This covers on-demand playback over the network. The raw data records a
-boolean source check instead of the media URL.
+The 14-inch MacBook Pro (2021) streamed the public Big Buck Bunny recording `aqz-KE-bpKQ` signed out over HTTPS. Both builds used the same mpv, CoreAudio and unmuted built-in speakers. Each arm took four three-second readings with the popover closed. The raw data records a source check as a boolean and omits the media URL.
 
-[Network process cost](youtube/process-cost.svg) ·
-[Network memory](youtube/process-memory.svg) ·
-[Network graphics and power](youtube/graphics-power.svg) ·
-[Network raw data](youtube/samples.csv)
+[Network CPU and wakeups](youtube/process-cost.svg) · [Network memory](youtube/process-memory.svg) · [Network graphics and power](youtube/graphics-power.svg) · [Network raw data](youtube/samples.csv)
 
 ## Reproduce
 
-Use the logged-in Apple Silicon desktop with built-in speakers selected and
-non-interactive `sudo -n /usr/bin/powermetrics` available. Keep the system volume,
-display configuration and power source fixed. Use the same mpv and FFmpeg builds
-for both variants. Run from a session with no YTfast process or runtime directory.
-The collector requires a worktree-built package outside `/Applications`.
+Use the logged-in Apple Silicon desktop and built-in speakers. Keep display, AC power and volume fixed. Use the same mpv and FFmpeg builds. Start with no YTfast process or runtime directory and confirm `sudo -n /usr/bin/powermetrics` works. Use worktree packages outside `/Applications`.
 
 ```sh
 git worktree add --detach ../ytfast-perf-baseline d3395b92efc23a5d06d180adee258a44c4313258
@@ -101,24 +43,11 @@ scripts/build-macos.sh
 
 mpv=/absolute/path/to/mpv
 out=$(mktemp -d)
-for pair in baseline:1 candidate:1; do
-    variant=${pair%:*}
-    trial=${pair#*:}
-    app=dist/YTfast.app
-    if [ "$variant" = baseline ]; then
-        app=../ytfast-perf-baseline/dist/YTfast.app
-    fi
-    caffeinate -di python3 -B scripts/measure-macos-perf.py --app "$app" --mpv "$mpv" \
-        --revision "$variant" --trial "$trial" --out "$out" || break
-done
+caffeinate -di python3 -B scripts/measure-macos-perf.py \
+    --app ../ytfast-perf-baseline/dist/YTfast.app --mpv "$mpv" --revision baseline --trial 1 --out "$out" &&
+caffeinate -di python3 -B scripts/measure-macos-perf.py \
+    --app dist/YTfast.app --mpv "$mpv" --revision candidate --trial 1 --out "$out" &&
 python3 -B scripts/render-macos-perf.py "$out/samples.csv"
 ```
 
-Use the same window and phase checks when repeating the pair with a new trial
-number. On macOS, regenerate the PNG versions from the SVGs with
-`sips -s format png chart.svg --out chart.png`.
-
-For the network comparison, use a separate output directory and add
-`--youtube-id aqz-KE-bpKQ --samples 4` to both collector calls. The collector
-uses the native resolver and checks the public HTTPS stream. Render it with
-`--workload "M1 Pro YouTube"`.
+Use the same phase checks for each new trial number. For network playback use a separate output directory, add `--youtube-id aqz-KE-bpKQ --samples 4` to both collector calls and render with `--workload "MacBook Pro (14-inch, 2021) · YouTube"`. Convert each chart with `sips -s format png chart.svg --out chart.png`.
