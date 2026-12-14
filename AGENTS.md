@@ -14,7 +14,7 @@ architecture/bounds; [CURRENT](docs/CURRENT.md) records verified state/limits.
 - Account scopes caches/replies/writes; never silently fall back. Never log or
   upload cookies, Safe Storage secrets or real-account captures. Keep exports
   private/short-lived; never restart or alter the browser for auth.
-- Reuse fitting implementations/features; research concrete gaps only. Record
+- For implementation, [reuse proven work](https://github.com/Xon333/fleet-foundation/blob/main/docs/reference/execution/README.md#reuse-first) and research gaps. Record
   source/revision/license. Do not copy GPL code into MIT.
 - Keep `Cargo.lock`/target pins; avoid unrelated upgrades; keep desktop buildable.
 
